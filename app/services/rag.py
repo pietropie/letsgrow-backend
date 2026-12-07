@@ -269,10 +269,10 @@ async def prepare_chat(
     )
 
 
+# Vai para o chat: não cita modelo, provedor de IA nem como a resposta é montada.
 VISION_FALLBACK_NOTE = (
-    "\n\n_(Obs.: não consegui analisar as imagens — o modelo de IA configurado "
-    "pode não ter suporte a visão. Peça ao administrador para configurar "
-    "Gemini 1.5 Flash ou Claude no painel de IA.)_"
+    "\n\n_(Não consegui analisar a imagem desta vez. Respondi só pelo texto; "
+    "tente enviar a foto de novo.)_"
 )
 
 
