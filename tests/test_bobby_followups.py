@@ -46,7 +46,8 @@ class PromptTests(unittest.TestCase):
     def test_effects_follow_the_store_conditions(self):
         # PLAYSTORE.md §2.1 v2 e §2.2 (LOJA, 13/11/2026)
         effects = SYSTEM_BASE.split("EFEITOS RELATADOS DE UMA GENÉTICA:", 1)[1].split("REGRAS DE SEGURANÇA", 1)[0]
-        self.assertIn("(relaxante, energizante, sedativa, foco, euforia leve)", effects)
+        self.assertIn("(relaxante, energizante, sedativa, foco, cerebral)", effects)
+        self.assertNotIn("euforia", SYSTEM_BASE)  # B9 da LOJA: nada que soe como efeito recreativo
         self.assertNotIn("foco,\n   apetite", effects)  # "apetite" saiu da lista de perfis
         self.assertIn('"são efeitos relatados pelo banco de sementes e por usuários, variam de pessoa\n'
                       '   para pessoa e não são promessa terapêutica"', effects)
