@@ -25,6 +25,7 @@ from app.api.v1 import (
     feature_flags,
     grows,
     iot,
+    landing,
     notifications,
     plans,
     plants,
@@ -53,6 +54,8 @@ api_router.include_router(feature_flags.admin_router, prefix="/admin", tags=["ad
 api_router.include_router(admin_business.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_billing.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_shop.router, prefix="/admin", tags=["admin"])
+api_router.include_router(landing.admin_router, prefix="/admin", tags=["admin"])
+api_router.include_router(landing.public_router, tags=["landing"])
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 api_router.include_router(grows.router, prefix="/grows", tags=["grows"])
 api_router.include_router(environment_readings.router, prefix="/grows", tags=["grows"])

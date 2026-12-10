@@ -10,6 +10,7 @@ from app.models.event import GrowEvent
 from app.models.feature_flag import FeatureFlag
 from app.models.grow import Grow
 from app.models.knowledge import AIConversation, KnowledgeChunk
+from app.models.landing import LandingLead, LandingPage
 from app.models.notification import NotificationPreference
 from app.models.plan_config import PlanConfig
 from app.models.plant import Plant
@@ -35,6 +36,8 @@ __all__ = [
     "Strain",
     "AIConfig",
     "AppSettings",
+    "LandingLead",
+    "LandingPage",
     "PlanConfig",
     "ShopCategory",
     "ShopClickDaily",
