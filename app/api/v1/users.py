@@ -21,7 +21,7 @@ from app.database import get_db
 from app.models.grow import Grow
 from app.models.plant import Plant
 from app.models.user import User
-from app.schemas.auth import UserResponse
+from app.schemas.auth import GrowExperience, GrowGoal, HubInterest, UserResponse
 from app.services.auth import get_current_user, hash_password, verify_password
 from app.services.storage import BUCKET_AVATARS, presign_upload
 from app.services.subscription import get_plan_status
@@ -38,6 +38,10 @@ class ProfileUpdateIn(BaseModel):
     username: str | None = Field(default=None, min_length=3, max_length=50)
     # Confirmação de 18+ de quem se cadastrou antes dela existir; só aceita true
     age_confirmed: Literal[True] | None = None
+    # Onboarding (UX item 31): mandados depois da confirmação do e-mail; null limpa
+    grow_experience: GrowExperience | None = None
+    grow_goal: GrowGoal | None = None
+    hub_interest: HubInterest | None = None
 
 
 class ChangePasswordIn(BaseModel):
@@ -95,7 +99,7 @@ async def update_profile(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Atualiza nome e/ou username do usuário autenticado."""
+    """Atualiza nome, username, a confirmação de 18+ e as respostas do onboarding."""
     if body.username is not None:
         username = body.username.strip().lower()
         if not re.match(r'^[a-z0-9_-]+$', username):
@@ -119,6 +123,11 @@ async def update_profile(
 
     if body.age_confirmed and current_user.age_confirmed_at is None:
         current_user.age_confirmed_at = datetime.now(timezone.utc)
+
+    # Só os campos enviados mudam; mandar null limpa a resposta
+    for field in ("grow_experience", "grow_goal", "hub_interest"):
+        if field in body.model_fields_set:
+            setattr(current_user, field, getattr(body, field))
 
     await db.commit()
     await db.refresh(current_user)

@@ -9,6 +9,11 @@ from pydantic import BaseModel, EmailStr, field_validator
 # os apps antigos; quando vem, so aceita true. O servidor grava User.age_confirmed_at.
 AgeConfirmation = Literal[True]
 
+# Respostas do onboarding (UX item 31; Figma OB·A 05, 10 e 09). Mesmas chaves no app e na web.
+GrowExperience = Literal["iniciante", "algum", "experiente"]
+GrowGoal = Literal["aprender_basico", "registrar_cultivo", "controlar_ambiente"]
+HubInterest = Literal["tenho", "quero_conhecer", "agora_nao"]
+
 
 class RegisterRequest(BaseModel):
     email: EmailStr
@@ -80,6 +85,9 @@ class UserResponse(BaseModel):
     is_verified: bool
     is_dev_mode: bool
     age_confirmed_at: datetime | None = None
+    grow_experience: GrowExperience | None = None
+    grow_goal: GrowGoal | None = None
+    hub_interest: HubInterest | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
