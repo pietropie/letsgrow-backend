@@ -3,6 +3,7 @@ Serviço de e-mail transacional via Resend.
 """
 
 import html
+import re
 
 import resend
 
@@ -72,93 +73,87 @@ def _otp_box(code: str) -> str:
 
 
 async def send_verification_email(to_email: str, name: str, code: str) -> None:
-    """Envia o codigo OTP de verificacao de email no cadastro."""
-    if not settings.RESEND_API_KEY:
-        raise RuntimeError("RESEND_API_KEY nao configurada")
-    _configure()
+    """Envia o código OTP de verificação de e-mail no cadastro."""
     display = name or to_email.split("@")[0]
     body = f"""
 <h2 style="margin:0 0 12px;color:#E6EDF3;font-size:20px;">Confirme seu e-mail</h2>
 <p style="margin:0 0 8px;color:#8B949E;font-size:15px;line-height:1.6;">
-  Ola, <strong style="color:#E6EDF3;">{display}</strong>! Bem-vindo ao Let's Grow.
+  Olá, <strong style="color:#E6EDF3;">{html.escape(display)}</strong>! Boas-vindas ao Let's Grow.
 </p>
 <p style="margin:0 0 24px;color:#8B949E;font-size:15px;line-height:1.6;">
-  Use o codigo abaixo para confirmar seu e-mail.
-  Ele e valido por <strong style="color:#E6EDF3;">15 minutos</strong>.
+  Use o código abaixo para confirmar seu e-mail.
+  Ele é válido por <strong style="color:#E6EDF3;">15 minutos</strong>.
 </p>
 {_otp_box(code)}
 <p style="margin:0;color:#8B949E;font-size:13px;line-height:1.5;">
-  Se voce nao criou uma conta no Let's Grow, ignore este e-mail.
+  Se você não criou uma conta no Let's Grow, ignore este e-mail.
 </p>"""
-    resend.Emails.send({
-        "from": settings.RESEND_FROM_EMAIL,
-        "to": [to_email],
-        "subject": f"{code} — Confirme seu e-mail no Let's Grow",
-        "html": _base_layout("Confirme seu e-mail", body),
-    })
+    _send([to_email], "Confirme seu e-mail no LetsGrow", "Confirme seu e-mail", body)
 
 
 async def send_welcome_email(to_email: str, name: str) -> None:
-    """Envia e-mail de boas-vindas apos verificacao bem-sucedida."""
+    """Envia e-mail de boas-vindas após a verificação."""
     if not settings.RESEND_API_KEY:
-        return  # silencioso — boas-vindas nao e critico
-    _configure()
+        return  # silencioso: boas-vindas não é crítico
     display = name or to_email.split("@")[0]
     body = f"""
-<h2 style="margin:0 0 12px;color:#E6EDF3;font-size:20px;">Bem-vindo ao Let's Grow! 🌱</h2>
+<h2 style="margin:0 0 12px;color:#E6EDF3;font-size:20px;">Boas-vindas ao Let's Grow! 🌱</h2>
 <p style="margin:0 0 16px;color:#8B949E;font-size:15px;line-height:1.6;">
-  Ola, <strong style="color:#E6EDF3;">{display}</strong>!
+  Olá, <strong style="color:#E6EDF3;">{html.escape(display)}</strong>!
 </p>
 <p style="margin:0 0 16px;color:#8B949E;font-size:15px;line-height:1.6;">
-  Sua conta foi confirmada com sucesso. Voce ja pode acessar o app e comecar
-  a registrar seu cultivo, acompanhar suas plantas e conversar com o Bob.
+  Sua conta está confirmada. Você já pode abrir o app e começar
+  a registrar seu cultivo, acompanhar suas plantas e conversar com o Bobby.
 </p>
 <p style="margin:0;color:#8B949E;font-size:13px;line-height:1.5;">
-  Qualquer duvida, e so responder este e-mail. Bom cultivo!
+  Bom cultivo!
 </p>"""
-    resend.Emails.send({
-        "from": settings.RESEND_FROM_EMAIL,
-        "to": [to_email],
-        "subject": "Bem-vindo ao Let's Grow!",
-        "html": _base_layout("Bem-vindo ao Let's Grow!", body),
-    })
+    _send([to_email], "Sua conta no LetsGrow está confirmada", "Conta confirmada", body)
 
 
 async def send_password_reset_email(to_email: str, code: str) -> None:
-    """Envia o codigo OTP de redefinicao de senha."""
-    if not settings.RESEND_API_KEY:
-        raise RuntimeError("RESEND_API_KEY nao configurada")
-    _configure()
+    """Envia o código OTP de redefinição de senha."""
     body = f"""
-<h2 style="margin:0 0 12px;color:#E6EDF3;font-size:20px;">Redefinicao de senha</h2>
+<h2 style="margin:0 0 12px;color:#E6EDF3;font-size:20px;">Redefinição de senha</h2>
 <p style="margin:0 0 24px;color:#8B949E;font-size:15px;line-height:1.6;">
-  Recebemos uma solicitacao para redefinir a senha da sua conta.
-  Use o codigo abaixo — ele e valido por <strong style="color:#E6EDF3;">15 minutos</strong>.
+  Recebemos um pedido para redefinir a senha da sua conta.
+  Use o código abaixo. Ele é válido por <strong style="color:#E6EDF3;">15 minutos</strong>.
 </p>
 {_otp_box(code)}
 <p style="margin:0;color:#8B949E;font-size:13px;line-height:1.5;">
-  Se voce nao solicitou a redefinicao, ignore este e-mail.
-  Sua senha <strong style="color:#E6EDF3;">nao sera alterada</strong>.
+  Se você não pediu a redefinição, ignore este e-mail.
+  Sua senha <strong style="color:#E6EDF3;">não será alterada</strong>.
 </p>"""
-    resend.Emails.send({
-        "from": settings.RESEND_FROM_EMAIL,
-        "to": [to_email],
-        "subject": f"{code} — Seu codigo de redefinicao de senha (Let's Grow)",
-        "html": _base_layout("Redefinicao de senha", body),
-    })
+    _send([to_email], "Redefinição de senha no LetsGrow", "Redefinição de senha", body)
 
 
 # ── Conta e suporte ───────────────────────────────────────────────────────────
 
+_BLOCK_END = re.compile(r"</(p|h1|h2|h3|div|tr|table)>|<br\s*/?>", re.I)
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _text_from_html(body: str) -> str:
+    """Versão em texto simples do corpo (parte "text" do e-mail; ajuda na entrega)."""
+    text = html.unescape(_TAG.sub("", _BLOCK_END.sub("\n", body)))
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    out: list[str] = []
+    for line in lines:
+        if line or (out and out[-1]):
+            out.append(line)
+    return "\n".join(out).strip() + "\n\n--\nLet's Grow · cultivando com tecnologia\n"
+
+
 def _send(to: list[str], subject: str, title: str, body: str, reply_to: str | None = None) -> None:
     if not settings.RESEND_API_KEY:
-        raise RuntimeError("RESEND_API_KEY nao configurada")
+        raise RuntimeError("RESEND_API_KEY não configurada")
     _configure()
     payload = {
         "from": settings.RESEND_FROM_EMAIL,
         "to": to,
         "subject": subject,
         "html": _base_layout(title, body),
+        "text": _text_from_html(body),
     }
     if reply_to:
         payload["reply_to"] = reply_to
