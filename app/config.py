@@ -142,6 +142,8 @@ class Settings(BaseSettings):
     # Resend (e-mail transacional)
     RESEND_API_KEY: str = ""
     RESEND_FROM_EMAIL: str = "LetsGrow <ola@updates.letsgrowapp.com.br>"
+    # Imagens dos e-mails (PNGs do Bobby em app/static/email, servidos em /email-assets)
+    EMAIL_ASSETS_URL: str = "https://api.letsgrowapp.com.br/email-assets"
 
     # Compra de creditos: provedor de pagamento ("unconfigured" = compra indisponivel).
     # Precos, pacotes e custos ficam no painel admin, nao aqui.

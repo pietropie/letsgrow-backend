@@ -1,10 +1,12 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import api_router
 from app.config import settings
@@ -99,6 +101,9 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(api_router, prefix="/api/v1")
+
+    # Imagens dos e-mails (só os PNGs do Bobby; fora do /api/v1, então sem limite por IP)
+    app.mount("/email-assets", StaticFiles(directory=Path(__file__).parent / "static" / "email"), name="email-assets")
 
     @app.get("/health", tags=["health"])
     async def health():

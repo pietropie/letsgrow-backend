@@ -28,10 +28,15 @@ async def deliver_support_email(db: AsyncSession, message: SupportMessage) -> No
         await db.commit()
         return
     message.email_attempts += 1
+    from app.models.user import User
+
+    user = await db.get(User, message.user_id)
+    account = f"{message.user_id} · {user.plan}" if user else str(message.user_id)
     try:
         await send_support_to_inbox(
             inbox, message_id=str(message.id), user_email=message.reply_email,
             subject=message.subject, message=message.message,
+            account=account, sent_at=message.created_at,
         )
     except Exception as exc:
         logger.warning("Suporte %s: envio para a caixa falhou: %s", message.id, exc)

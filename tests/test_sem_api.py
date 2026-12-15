@@ -551,7 +551,8 @@ class AccountTests(Base_):
         self.assertIn(b'foto-da-dona', everything)
         for secret in [b'Nota da outra', b'foto-da-outra', b'hash-secreto']:
             self.assertNotIn(secret, everything)
-        self.assertNotIn('http', self.mail.call_args.args[3])  # e-mail sem link
+        self.assertNotIn('files.test', self.mail.call_args.args[3])  # e-mail sem link de download
+        self.assertNotIn(row.file_key, self.mail.call_args.args[3])
 
         self.assertEqual(self.client.post('/account/data-exports').status_code, 429)
         with patch('app.services.storage.presign_download_short', return_value='https://files.test/zip'):
