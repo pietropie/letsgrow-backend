@@ -5,6 +5,11 @@ Nada aqui define preco ou custo: valores vem de plan_configs.monthly_credits,
 credit_task_costs e credit_packages (admin). Com app_settings.credits_enabled
 desligado, nenhuma tarefa e cobrada e nenhum credito de plano e concedido.
 
+Cobranca por uso (app_settings.credits_usage_pricing): a cotacao mostra a estimativa da
+tarefa, a reserva separa ate o teto (credit_task_costs.credits, limitado ao saldo) e a
+captura cobra o custo real da IA (ceil(USD / usd_per_credit), minimo 1, maximo o reservado)
+e devolve o resto aos lotes. A resposta nunca e cortada: passar do teto so limita a cobranca.
+
 Lote = lancamento positivo sem lot_id (grant_plan, purchase, adjust positivo).
 Lancamentos que consomem/devolvem apontam para o lote (reserve, release,
 expire, adjust negativo). Saldo de um lote = amount + soma dos filhos.
@@ -12,9 +17,11 @@ expire, adjust negativo). Saldo de um lote = amount + soma dos filhos.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -43,6 +50,13 @@ class CreditError(Exception):
 
     def detail(self) -> dict:
         return {"code": self.code, "message": self.message, **self.extra}
+
+
+@dataclass
+class TaskPrice:
+    pricing: str        # fixed | usage
+    estimate: int       # custo exato (fixo) ou tipico (uso); saldo minimo para comecar
+    ceiling: int        # teto da reserva (igual a estimate no fixo)
 
 
 @dataclass
@@ -78,14 +92,42 @@ async def plan_monthly_credits(db: AsyncSession, user: User) -> int | None:
     return config.get("monthly_credits") if config else None
 
 
-async def task_cost(db: AsyncSession, task_key: str, app_settings: AppSettings) -> int | None:
-    """Custo ativo da tarefa, ou None se ela nao cobra creditos."""
+def pricing_mode(app_settings: AppSettings) -> str:
+    return "usage" if app_settings.credits_usage_pricing else "fixed"
+
+
+async def task_price(
+    db: AsyncSession, task_key: str, app_settings: AppSettings, user: User | None = None,
+) -> TaskPrice | None:
+    """Preco ativo da tarefa, ou None se ela nao cobra creditos.
+
+    Com usuario: plano sem monthly_credits (null) nao usa creditos e segue o limite de consultas.
+    """
     if not app_settings.credits_enabled or task_key not in CREDIT_TASKS:
         return None
     row = await db.get(CreditTaskCost, task_key)
     if row is None or not row.is_active or row.credits <= 0:
         return None
-    return row.credits
+    if user is not None and await plan_monthly_credits(db, user) is None:
+        return None
+    if pricing_mode(app_settings) == "fixed":
+        return TaskPrice("fixed", row.credits, row.credits)
+    estimate = min(row.estimate_credits or row.credits, row.credits)
+    return TaskPrice("usage", max(1, estimate), row.credits)
+
+
+async def task_cost(db: AsyncSession, task_key: str, app_settings: AppSettings) -> int | None:
+    """Compatibilidade: custo (fixo) ou estimativa (uso) da tarefa, ou None se nao cobra."""
+    price = await task_price(db, task_key, app_settings)
+    return price.estimate if price else None
+
+
+def credits_for_cost(cost_usd: Decimal | float, usd_per_credit: float) -> int:
+    """Custo de IA em creditos, arredondado para cima (minimo 1)."""
+    per_credit = Decimal(str(usd_per_credit))
+    if per_credit <= 0:
+        raise ValueError("usd_per_credit precisa ser positivo")
+    return max(1, math.ceil(Decimal(str(cost_usd)) / per_credit))
 
 
 async def ensure_plan_grant(db: AsyncSession, user: User, app_settings: AppSettings, now: datetime) -> None:
@@ -103,6 +145,16 @@ async def ensure_plan_grant(db: AsyncSession, user: User, app_settings: AppSetti
         )
     ).scalar_one_or_none()
     if exists is not None:
+        # Subiu de plano no meio do mes: recebe a diferenca na hora (descer nao tira nada).
+        granted = await plan_granted(db, user.id, start)
+        if monthly > granted:
+            db.add(CreditLedgerEntry(
+                id=uuid.uuid4(), user_id=user.id, kind="grant_plan", bucket="plan", amount=monthly - granted,
+                expires_at=None if app_settings.plan_credits_rollover else renews,
+                task_ref=_topup_ref(start), created_at=now,
+                description=f"Créditos do plano · diferença da troca de plano · {_MONTHS[start.month - 1]} {start.year}",
+            ))
+            await db.commit()
         return
     db.add(CreditLedgerEntry(
         id=uuid.uuid4(), user_id=user.id, kind="grant_plan", bucket="plan", amount=monthly,
@@ -115,6 +167,24 @@ async def ensure_plan_grant(db: AsyncSession, user: User, app_settings: AppSetti
     except IntegrityError:
         # Outra requisicao concedeu o mesmo periodo ao mesmo tempo.
         await db.rollback()
+
+
+def _topup_ref(start: date) -> str:
+    return f"plan-topup:{start.isoformat()}"
+
+
+async def plan_granted(db: AsyncSession, user_id: uuid.UUID, start: date) -> int:
+    """Creditos de plano concedidos no periodo: o lote do mes mais as diferencas de troca de plano."""
+    total = (
+        await db.execute(
+            select(func.coalesce(func.sum(CreditLedgerEntry.amount), 0)).where(
+                CreditLedgerEntry.user_id == user_id,
+                CreditLedgerEntry.kind == "grant_plan",
+                (CreditLedgerEntry.period_start == start) | (CreditLedgerEntry.task_ref == _topup_ref(start)),
+            )
+        )
+    ).scalar_one()
+    return int(total or 0)
 
 
 async def _lots(db: AsyncSession, user_id: uuid.UUID) -> list[tuple[CreditLedgerEntry, int]]:
@@ -201,11 +271,12 @@ async def create_quote(
         raise CreditError("unknown_task", "Tarefa desconhecida")
     now = now or datetime.now(timezone.utc)
     balance = await refresh_balance(db, user, now)
-    cost = await task_cost(db, task_key, await get_app_settings(db))
-    if cost is None:
+    price = await task_price(db, task_key, await get_app_settings(db), user)
+    if price is None:
         return None, balance
     quote = CreditQuote(
-        id=uuid.uuid4(), user_id=user.id, task_key=task_key, cost=cost, scope=scope,
+        id=uuid.uuid4(), user_id=user.id, task_key=task_key, cost=price.estimate, scope=scope,
+        pricing=price.pricing, reserved=price.ceiling,
         status="quoted", created_at=now, expires_at=now + QUOTE_TTL,
     )
     db.add(quote)
@@ -246,7 +317,10 @@ async def reserve(
             "insufficient_credits", "Saldo insuficiente. A tarefa não foi iniciada.",
             cost=quote.cost, available=available,
         )
-    needed = quote.cost
+    # Uso: separa ate o teto da cotacao, limitado ao saldo; fixo: exatamente o custo.
+    amount = min(quote.reserved or quote.cost, available) if quote.pricing == "usage" else quote.cost
+    quote.reserved = amount
+    needed = amount
     for lot, remaining in sorted(usable, key=_lot_order):
         if needed <= 0:
             break
@@ -262,14 +336,64 @@ async def reserve(
     return quote
 
 
-async def capture(db: AsyncSession, quote: CreditQuote, task_ref: str | None, now: datetime | None = None) -> None:
-    """Tarefa entregue: a reserva vira consumo (lancamento informativo de valor 0).
+async def quote_and_reserve(
+    db: AsyncSession, user: User, task_key: str, scope: dict | None = None, now: datetime | None = None,
+) -> CreditQuote | None:
+    """Cobranca por uso sem cotacao previa: cota e reserva na hora. None = a tarefa nao cobra."""
+    quote, _ = await create_quote(db, user, task_key, scope, now)
+    if quote is None:
+        return None
+    return await reserve(db, user, quote.id, task_key, now)
+
+
+def charge_for(quote: CreditQuote, cost_usd: Decimal | None, usd_per_credit: float) -> int:
+    """Creditos cobrados na captura. Fixo: o custo. Uso: o real (ou a estimativa sem custo
+    conhecido), nunca acima do reservado."""
+    reserved = quote.reserved if quote.reserved is not None else quote.cost
+    if quote.pricing != "usage":
+        return quote.cost
+    real = quote.cost if cost_usd is None else credits_for_cost(cost_usd, usd_per_credit)
+    return min(real, reserved)
+
+
+async def capture(
+    db: AsyncSession, quote: CreditQuote, task_ref: str | None, now: datetime | None = None,
+    cost_usd: Decimal | None = None,
+) -> None:
+    """Tarefa entregue: a reserva vira consumo. Na cobranca por uso, cobra o real e devolve o resto.
 
     Nao faz commit: o chamador grava junto com o resultado da tarefa.
     """
+    from app.services.app_settings import get_app_settings
+
     now = now or datetime.now(timezone.utc)
     if quote.status != "reserved":
         return
+    reserved = quote.reserved if quote.reserved is not None else quote.cost
+    charged = charge_for(quote, cost_usd, (await get_app_settings(db)).usd_per_credit)
+    refund = reserved - charged
+    if refund > 0:
+        entries = (
+            await db.execute(
+                select(CreditLedgerEntry).where(
+                    CreditLedgerEntry.quote_id == quote.id, CreditLedgerEntry.kind == "reserve"
+                )
+            )
+        ).scalars().all()
+        # Devolve primeiro ao ultimo lote usado (o de validade mais longa).
+        for entry in reversed(entries):
+            if refund <= 0:
+                break
+            back = min(refund, -entry.amount)
+            db.add(CreditLedgerEntry(
+                id=uuid.uuid4(), user_id=quote.user_id, kind="release", bucket=entry.bucket, amount=back,
+                lot_id=entry.lot_id, quote_id=quote.id, task_key=quote.task_key, created_at=now,
+                description=f"Sobra da reserva devolvida · {CREDIT_TASKS.get(quote.task_key, quote.task_key)}",
+            ))
+            refund -= back
+    quote.cost = charged
+    if cost_usd is not None:
+        quote.cost_usd = cost_usd
     quote.status = "captured"
     quote.task_ref = task_ref
     quote.settled_at = now
@@ -296,7 +420,7 @@ async def release(db: AsyncSession, quote: CreditQuote, reason: str, now: dateti
         db.add(CreditLedgerEntry(
             id=uuid.uuid4(), user_id=quote.user_id, kind="release", bucket=entry.bucket,
             amount=-entry.amount, lot_id=entry.lot_id, quote_id=quote.id, task_key=quote.task_key,
-            created_at=now, description=f"Reserva de {quote.cost} créditos liberada",
+            created_at=now, description=f"Reserva de {-entry.amount} créditos liberada",
         ))
     quote.status = "released"
     quote.failure_reason = reason[:200]

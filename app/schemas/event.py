@@ -87,6 +87,7 @@ class EventAnalysisResponse(BaseModel):
     recomendacoes: list[str]
     observacao_foto: str | None
     photos_analyzed: int
+    credits_charged: int | None = None   # creditos cobrados pela analise (null = nao cobrou)
 
 
 class EventResponse(BaseModel):

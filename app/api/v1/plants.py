@@ -651,7 +651,10 @@ async def analyze_event(
             await release(db, quote, "Falha técnica")
 
     try:
-        analysis = await analyze_event_photos(db, plant=plant, event=event)
+        from app.services.ai_usage import UsageMeter
+
+        meter = UsageMeter(reservation_id) if reservation_id is not None else None
+        analysis = await analyze_event_photos(db, plant=plant, event=event, meter=meter)
     except Exception:
         # O erro do provedor (modelo, API) fica no log; o app recebe uma mensagem genérica
         logger.exception("Análise de fotos falhou (evento %s)", event.id)
@@ -663,8 +666,10 @@ async def analyze_event(
 
     # Incrementa contador de uso de IA (planos com limite: free, jardineiro)
     current_user.ai_queries_this_month += 1
+    charged = None
     if reservation is not None:
-        await capture(db, reservation, task_ref=str(event.id))
+        await capture(db, reservation, task_ref=str(event.id), cost_usd=meter.known_cost if meter else None)
+        charged = reservation.cost
     await db.commit()
 
     return EventAnalysisResponse(
@@ -675,6 +680,7 @@ async def analyze_event(
         recomendacoes=analysis["recomendacoes"],
         observacao_foto=analysis.get("observacao_foto"),
         photos_analyzed=len(event.photo_keys),
+        credits_charged=charged,
     )
 
 

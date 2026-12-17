@@ -31,7 +31,11 @@ class CreditTaskCost(Base, TimestampMixin):
     __tablename__ = "credit_task_costs"
 
     task_key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    # Custo fixo; na cobranca por uso, o teto da reserva
     credits: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Cobranca por uso: estimativa mostrada ao cliente, saldo minimo para comecar e valor cobrado
+    # quando a chamada nao tem custo conhecido. Null = usa `credits`.
+    estimate_credits: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
@@ -61,7 +65,14 @@ class CreditQuote(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     task_key: Mapped[str] = mapped_column(String(40), nullable=False)
+    # Cotacao: estimativa (uso) ou custo (fixo); depois da captura, o que foi cobrado
     cost: Mapped[int] = mapped_column(Integer, nullable=False)
+    # fixed | usage (null nas cotacoes anteriores)
+    pricing: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    # Quanto ficou reservado (teto na cobranca por uso)
+    reserved: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Custo real de IA da tarefa (soma das chamadas), para calibrar
+    cost_usd: Mapped[float | None] = mapped_column(Numeric(14, 8), nullable=True)
     scope: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # quoted | reserved | captured | released | expired
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="quoted")

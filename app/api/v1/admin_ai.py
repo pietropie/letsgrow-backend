@@ -25,6 +25,7 @@ from app.api.v1.admin import require_admin_token as require_admin
 from app.database import get_db
 from app.models.knowledge import AIConversation, KnowledgeChunk
 from app.models.user import User
+from app.services import ai_usage
 
 router = APIRouter()
 
@@ -201,7 +202,7 @@ async def admin_extract_conversation(
     from app.services.rag import get_ai_context
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    _, llm, _ = await get_ai_context(db)
+    config, llm, _ = await get_ai_context(db)
 
     user_prompt = _build_extract_prompt(conversation)
     lc_messages = [
@@ -210,6 +211,7 @@ async def admin_extract_conversation(
     ]
 
     response = await llm.ainvoke(lc_messages)
+    await ai_usage.record(response, feature="admin_extract", provider=config.provider, model=config.chat_model)
     raw = response.content.strip()
 
     # Parse JSON — be forgiving of markdown code fences
@@ -377,7 +379,7 @@ async def improve_injection_message(
     from app.services.rag import get_ai_context
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    _, llm, _ = await get_ai_context(db)
+    config, llm, _ = await get_ai_context(db)
 
     user_prompt = (
         f"Mensagem atual: \"{body.current_message or 'Mensagem não permitida. O Bob é um consultor de cultivo e não pode processar esse tipo de instrução.'}\"\n\n"
@@ -390,6 +392,7 @@ async def improve_injection_message(
     ]
 
     response = await llm.ainvoke(lc_messages)
+    await ai_usage.record(response, feature="admin_improve", provider=config.provider, model=config.chat_model)
     raw = response.content.strip()
 
     # Strip markdown fences if present

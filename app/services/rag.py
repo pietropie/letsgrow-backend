@@ -17,7 +17,7 @@ from app.models.sensor import SensorDevice, SensorReading
 from app.rag import content_policy
 from app.rag.prompts import build_customer_context, build_grow_context, build_plant_context, build_system_prompt
 from app.rag.retriever import retrieve_chunks
-from app.services import ai_provider, chat_sources
+from app.services import ai_provider, ai_usage, chat_sources
 from app.services.strain_catalog import catalog_for_prompt, wants_strain_catalog
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,8 @@ class PreparedChat:
     sources: list[dict]
     record_count: int
     has_images: bool
+    user_id: object = None             # dono da conversa (registro do consumo de IA)
+    meter: object = None               # ai_usage.UsageMeter da cobranca (None = tarefa sem cobranca)
 
 
 # Pergunta sobre o cultivo como um todo: aí as cobranças de todas as plantas fazem sentido
@@ -265,7 +267,7 @@ async def prepare_chat(
         lc_messages = text_only
     return PreparedChat(
         lc_messages=lc_messages, text_only_messages=text_only, sources=collector.items,
-        record_count=collector.record_count, has_images=bool(images),
+        record_count=collector.record_count, has_images=bool(images), user_id=user_id,
     )
 
 
@@ -276,13 +278,22 @@ VISION_FALLBACK_NOTE = (
 )
 
 
+async def _record_usage(config, message, feature: str, user_id, meter=None) -> None:
+    await ai_usage.record(
+        message, feature=feature, provider=getattr(config, "provider", ""),
+        model=getattr(config, "chat_model", ""), user_id=user_id, meter=meter,
+    )
+
+
 async def run_chat(db: AsyncSession, prepared: PreparedChat) -> str:
-    _, llm, _ = await get_ai_context(db)
+    config, llm, _ = await get_ai_context(db)
     if not prepared.has_images:
         response = await llm.ainvoke(prepared.lc_messages)
+        await _record_usage(config, response, "chat", prepared.user_id, prepared.meter)
         return response.content
     try:
         response = await llm.ainvoke(prepared.lc_messages)
+        await _record_usage(config, response, "chat", prepared.user_id, prepared.meter)
         return response.content
     except Exception as vision_err:
         logger.warning(
@@ -292,6 +303,7 @@ async def run_chat(db: AsyncSession, prepared: PreparedChat) -> str:
         # Fallback: remove o bloco multimodal e tenta só com texto
         try:
             response = await llm.ainvoke(prepared.text_only_messages)
+            await _record_usage(config, response, "chat_text_retry", prepared.user_id, prepared.meter)
             return response.content + VISION_FALLBACK_NOTE
         except Exception as text_err:
             logger.error("Falha total no chat, inclusive sem imagens: %s", text_err)
@@ -300,10 +312,12 @@ async def run_chat(db: AsyncSession, prepared: PreparedChat) -> str:
 
 async def stream_chat(db: AsyncSession, prepared: PreparedChat):
     """Gera os pedacos de texto da resposta (LLM em streaming), com o mesmo fallback de visao."""
-    _, llm, _ = await get_ai_context(db)
+    config, llm, _ = await get_ai_context(db)
     sent = False
+    total = None
     try:
         async for chunk in llm.astream(prepared.lc_messages):
+            total = ai_usage.merge_chunks(total, chunk)
             piece = getattr(chunk, "content", chunk)
             if isinstance(piece, list):  # alguns provedores devolvem blocos
                 piece = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in piece)
@@ -312,13 +326,21 @@ async def stream_chat(db: AsyncSession, prepared: PreparedChat):
                 yield piece
     except Exception as err:
         if not prepared.has_images or sent:
+            await _record_usage(config, total, "chat", prepared.user_id, prepared.meter)
             raise
         logger.warning("Streaming com imagens falhou (%s). Retentando sem imagens.", err)
-        async for chunk in llm.astream(prepared.text_only_messages):
-            piece = getattr(chunk, "content", chunk)
-            if piece:
-                yield piece
+        retry = None
+        try:
+            async for chunk in llm.astream(prepared.text_only_messages):
+                retry = ai_usage.merge_chunks(retry, chunk)
+                piece = getattr(chunk, "content", chunk)
+                if piece:
+                    yield piece
+        finally:
+            await _record_usage(config, retry, "chat_text_retry", prepared.user_id, prepared.meter)
         yield VISION_FALLBACK_NOTE
+        return
+    await _record_usage(config, total, "chat", prepared.user_id, prepared.meter)
 
 
 async def chat(
@@ -536,7 +558,7 @@ def _read_photo_object(object_key: str) -> tuple[bytes, str]:
         response.release_conn()
 
 
-async def analyze_event_photos(db: AsyncSession, *, plant: Plant, event) -> dict:
+async def analyze_event_photos(db: AsyncSession, *, plant: Plant, event, meter=None) -> dict:
     """Envia as fotos de um evento do diario para o LLM multimodal configurado
     e retorna dict estruturado com status, resumo, problemas e recomendacoes."""
     import asyncio
@@ -568,8 +590,9 @@ async def analyze_event_photos(db: AsyncSession, *, plant: Plant, event) -> dict
     if len(content_blocks) == 1:
         raise RuntimeError("Nao foi possivel carregar nenhuma das fotos deste evento para analise.")
 
-    _, llm, _ = await get_ai_context(db)
+    config, llm, _ = await get_ai_context(db)
     response = await llm.ainvoke([HumanMessage(content=content_blocks)])
+    await _record_usage(config, response, "photo_analysis", plant.user_id, meter)
     text = response.content
 
     # Tenta extrair JSON da resposta (o LLM as vezes envolve em ```json ... ```)

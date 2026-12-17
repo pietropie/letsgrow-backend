@@ -4,6 +4,7 @@ from app.api.v1 import (
     account,
     admin,
     admin_ai,
+    admin_ai_usage,
     admin_billing,
     admin_business,
     admin_dev_mode,
@@ -43,6 +44,7 @@ api_router = APIRouter()
 
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_ai.router, prefix="/admin", tags=["admin"])
+api_router.include_router(admin_ai_usage.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_users.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_plans.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_knowledge.router, prefix="/admin", tags=["admin"])

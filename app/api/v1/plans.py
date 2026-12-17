@@ -22,8 +22,9 @@ class PublicPlanConfig(BaseModel):
     max_plants: int
     max_grows: int
     max_pots_per_grow: int
-    ai_queries_per_month: int | None
+    ai_queries_per_month: int | None       # descontinuado: com creditos ligados nao limita nada
     sensors_allowed: bool
+    monthly_credits: int | None = None     # creditos por mes; null = o plano nao usa creditos
 
 
 @router.get("/config", response_model=list[PublicPlanConfig])

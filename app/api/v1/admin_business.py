@@ -9,6 +9,7 @@ GET   /admin/credits/packages
 POST  /admin/credits/packages
 PATCH /admin/credits/packages/{id}
 POST  /admin/credits/adjust
+POST  /admin/credits/transition-bonus  – um mes de creditos extra para quem ja assina (dry_run primeiro)
 GET   /admin/credits/ledger?email=
 GET   /admin/support/messages?status=
 PATCH /admin/support/messages/{id}
@@ -43,6 +44,8 @@ class AppSettingsOut(BaseModel):
     credits_enabled: bool
     credits_replace_query_limit: bool
     plan_credits_rollover: bool
+    credits_usage_pricing: bool
+    usd_per_credit: float
     account_deletion_grace_days: int
     support_inbox_email: str | None
     notification_default_preview: Literal["full", "discreet"]
@@ -58,6 +61,8 @@ class AppSettingsPatch(BaseModel):
     credits_enabled: bool | None = None
     credits_replace_query_limit: bool | None = None
     plan_credits_rollover: bool | None = None
+    credits_usage_pricing: bool | None = None
+    usd_per_credit: float | None = Field(default=None, ge=0.00001, le=1)
     account_deletion_grace_days: int | None = Field(default=None, ge=1, le=90)
     # "" limpa a caixa (mensagens ficam so no admin)
     support_inbox_email: EmailStr | Literal[""] | None = None
@@ -94,13 +99,15 @@ async def patch_settings_row(body: AppSettingsPatch, db: AsyncSession = Depends(
 class TaskCostOut(BaseModel):
     task_key: str
     label: str
-    credits: int | None
+    credits: int | None               # custo fixo; na cobranca por uso, o teto da reserva
+    estimate_credits: int | None      # cobranca por uso: estimativa e saldo minimo (null = credits)
     is_active: bool
     updated_by: str | None
 
 
 class TaskCostPut(BaseModel):
     credits: int = Field(ge=1, le=100000)
+    estimate_credits: int | None = Field(default=None, ge=1, le=100000)
     is_active: bool
     updated_by: str | None = Field(default=None, max_length=255)
 
@@ -114,6 +121,7 @@ async def list_task_costs(db: AsyncSession = Depends(get_db)):
         TaskCostOut(
             task_key=key, label=label,
             credits=rows[key].credits if key in rows else None,
+            estimate_credits=rows[key].estimate_credits if key in rows else None,
             is_active=rows[key].is_active if key in rows else False,
             updated_by=rows[key].updated_by if key in rows else None,
         )
@@ -130,13 +138,16 @@ async def put_task_cost(task_key: str, body: TaskCostPut, db: AsyncSession = Dep
     if row is None:
         row = CreditTaskCost(task_key=task_key, created_at=now)
         db.add(row)
+    if body.estimate_credits is not None and body.estimate_credits > body.credits:
+        raise HTTPException(status_code=422, detail="A estimativa não pode passar do teto.")
     row.credits = body.credits
+    row.estimate_credits = body.estimate_credits
     row.is_active = body.is_active
     row.updated_by = body.updated_by
     row.updated_at = now
     await db.commit()
     return TaskCostOut(task_key=task_key, label=CREDIT_TASKS[task_key], credits=row.credits,
-                       is_active=row.is_active, updated_by=row.updated_by)
+                       estimate_credits=row.estimate_credits, is_active=row.is_active, updated_by=row.updated_by)
 
 
 class PackageAdminOut(BaseModel):
@@ -309,6 +320,70 @@ async def admin_adjust_credits(body: AdjustIn, db: AsyncSession = Depends(get_db
 @router.get("/credits/ledger", response_model=UserLedgerOut)
 async def admin_user_ledger(email: str = Query(min_length=3), db: AsyncSession = Depends(get_db)):
     return await _ledger_out(db, await _user_by_email(db, email))
+
+
+BONUS_REF = "transition-bonus"
+BONUS_DESCRIPTION = "Bônus de lançamento dos créditos"
+
+
+class TransitionBonusIn(BaseModel):
+    dry_run: bool = True
+    validity_days: int = Field(default=365, ge=1, le=730)
+
+    model_config = {"extra": "forbid"}
+
+
+class TransitionBonusItem(BaseModel):
+    user_id: uuid.UUID
+    email: str
+    plan: str
+    credits: int
+
+
+class TransitionBonusOut(BaseModel):
+    dry_run: bool
+    users: int
+    credits_total: int
+    items: list[TransitionBonusItem]
+
+
+@router.post("/credits/transition-bonus", response_model=TransitionBonusOut)
+async def admin_transition_bonus(body: TransitionBonusIn, db: AsyncSession = Depends(get_db)):
+    """Um mes de creditos do plano, como lote avulso, para cada conta com plano pago em vigor.
+
+    Idempotente: quem ja recebeu fica de fora. Com dry_run so lista quem receberia.
+    """
+    from app.services.plan_config_service import get_plan_config
+    from app.services.subscription import PAID_PLANS, _effective_plan
+
+    already = set((
+        await db.execute(
+            select(CreditLedgerEntry.user_id).where(CreditLedgerEntry.task_ref == BONUS_REF)
+        )
+    ).scalars().all())
+    users = (await db.execute(select(User).where(User.plan.in_(PAID_PLANS)))).scalars().all()
+    now = datetime.now(timezone.utc)
+    items: list[TransitionBonusItem] = []
+    for user in users:
+        plan = _effective_plan(user)
+        if plan == "free" or user.id in already:
+            continue
+        config = await get_plan_config(db, plan)
+        monthly = (config or {}).get("monthly_credits") or 0
+        if monthly <= 0:
+            continue
+        items.append(TransitionBonusItem(user_id=user.id, email=user.email, plan=plan, credits=monthly))
+        if not body.dry_run:
+            lot = await grant_lot(
+                db, user.id, kind="adjust", amount=monthly, description=BONUS_DESCRIPTION,
+                expires_at=now + timedelta(days=body.validity_days), now=now,
+            )
+            lot.task_ref = BONUS_REF
+    if not body.dry_run:
+        await db.commit()
+    return TransitionBonusOut(
+        dry_run=body.dry_run, users=len(items), credits_total=sum(i.credits for i in items), items=items,
+    )
 
 
 # ── Suporte e correcoes do Bobby ──────────────────────────────────────────────

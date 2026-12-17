@@ -51,15 +51,9 @@ async def _consumed(db: AsyncSession, user: User, since: datetime, bucket: str |
 
 
 async def _plan_granted(db: AsyncSession, user: User, period_start) -> int | None:
-    return (
-        await db.execute(
-            select(CreditLedgerEntry.amount).where(
-                CreditLedgerEntry.user_id == user.id,
-                CreditLedgerEntry.kind == "grant_plan",
-                CreditLedgerEntry.period_start == period_start,
-            )
-        )
-    ).scalar_one_or_none()
+    """Lote do mês mais as diferenças de troca de plano; None se o mês ainda não foi concedido."""
+    total = await credit_service.plan_granted(db, user.id, period_start)
+    return total or None
 
 
 async def _next_expiry(db: AsyncSession, user: User, now: datetime) -> dict | None:

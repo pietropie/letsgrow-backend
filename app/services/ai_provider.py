@@ -60,6 +60,7 @@ def build_llm(provider: str, model: str, temperature: float = 0.3):
             model=model,
             api_key=settings.OPENAI_API_KEY,
             temperature=temperature,
+            stream_usage=True,  # tokens tambem no streaming (registro do consumo)
         )
 
     if provider == "deepseek":
@@ -71,6 +72,7 @@ def build_llm(provider: str, model: str, temperature: float = 0.3):
             api_key=settings.DEEPSEEK_API_KEY,
             base_url="https://api.deepseek.com",
             temperature=temperature,
+            stream_usage=True,
         )
 
     if provider == "zai":
@@ -82,6 +84,7 @@ def build_llm(provider: str, model: str, temperature: float = 0.3):
             api_key=settings.ZAI_API_KEY,
             base_url="https://api.z.ai/api/paas/v4/",
             temperature=temperature,
+            stream_usage=True,
         )
 
     raise ValueError(

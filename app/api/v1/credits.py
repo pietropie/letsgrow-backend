@@ -3,6 +3,7 @@ Creditos do usuario.
 
 GET  /credits/balance               – saldo (plano + extras) e renovacao
 GET  /credits/ledger                – historico (tarefas, concessoes, compras, expiracoes, ajustes)
+GET  /credits/estimates             – custo estimado de cada tarefa antes de enviar (sem cotacao)
 GET  /credits/packages              – pacotes avulsos ativos (cadastrados no admin)
 POST /credits/quote                 – custo antes da tarefa ("Antes de comecar")
 POST /credits/purchases             – inicia compra na web (503 enquanto nao houver provedor)
@@ -26,7 +27,9 @@ from app.models.plant import Plant
 from app.models.user import User
 from app.services.app_settings import get_app_settings
 from app.services.auth import get_current_user
-from app.services.credits import CreditError, apply_purchase_status, create_quote, refresh_balance
+from app.services.credits import (
+    CreditError, apply_purchase_status, create_quote, pricing_mode, refresh_balance, task_price,
+)
 from app.services.payments import InvalidWebhook, PaymentUnavailable, get_payment_provider
 
 logger = logging.getLogger(__name__)
@@ -42,6 +45,23 @@ class BalanceOut(BaseModel):
     renews_at: datetime | None
     monthly_credits: int | None
     replaces_query_limit: bool
+    pricing: Literal["fixed", "usage"]
+
+
+class TaskEstimate(BaseModel):
+    task: str
+    label: str
+    charged: bool           # false = a tarefa nao cobra agora
+    estimate: int
+    max: int
+    sufficient: bool
+
+
+class EstimatesOut(BaseModel):
+    enabled: bool
+    pricing: Literal["fixed", "usage"]
+    available: int
+    tasks: list[TaskEstimate]
 
 
 class HistoryItem(BaseModel):
@@ -52,6 +72,8 @@ class HistoryItem(BaseModel):
     amount: int                       # efeito liquido no saldo
     status: str | None = None         # tarefas: reserved | captured | released
     cost: int | None = None
+    reserved: int | None = None       # teto reservado (cobranca por uso)
+    pricing: str | None = None        # fixed | usage
     task_key: str | None = None
     task_ref: str | None = None       # ex.: id da conversa para reler a resposta sem custo
     failure_reason: str | None = None
@@ -86,12 +108,15 @@ class QuoteOut(BaseModel):
     quote_id: uuid.UUID | None
     task: str
     task_label: str
-    cost: int
+    cost: int                     # uso: estimativa; fixo: custo exato
     available: int
     after: int
     sufficient: bool
     scope: dict | None
     expires_at: datetime | None
+    pricing: Literal["fixed", "usage"]
+    estimate: int
+    max_cost: int
 
 
 class PurchaseIn(BaseModel):
@@ -122,6 +147,28 @@ async def get_balance(
     return BalanceOut(
         **balance.__dict__,
         replaces_query_limit=app_settings.credits_enabled and app_settings.credits_replace_query_limit,
+        pricing=pricing_mode(app_settings),
+    )
+
+
+@router.get("/estimates", response_model=EstimatesOut)
+async def get_estimates(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    balance = await refresh_balance(db, current_user)
+    app_settings = await get_app_settings(db)
+    tasks = []
+    for key, label in CREDIT_TASKS.items():
+        price = await task_price(db, key, app_settings, current_user)
+        tasks.append(TaskEstimate(
+            task=key, label=label, charged=price is not None,
+            estimate=price.estimate if price else 0, max=price.ceiling if price else 0,
+            sufficient=price is None or balance.available >= price.estimate,
+        ))
+    return EstimatesOut(
+        enabled=app_settings.credits_enabled, pricing=pricing_mode(app_settings),
+        available=balance.available, tasks=tasks,
     )
 
 
@@ -144,7 +191,8 @@ async def get_history(
     for quote in quotes:
         items.append(HistoryItem(
             id=f"task:{quote.id}", type="task", title=CREDIT_TASKS.get(quote.task_key, quote.task_key),
-            amount=0 if quote.status == "released" else -quote.cost, status=quote.status, cost=quote.cost,
+            amount=0 if quote.status == "released" else -(quote.reserved if quote.status == "reserved" and quote.reserved else quote.cost),
+            status=quote.status, cost=quote.cost, reserved=quote.reserved, pricing=quote.pricing,
             task_key=quote.task_key, task_ref=quote.task_ref, failure_reason=quote.failure_reason,
             occurred_at=_utc(quote.created_at),
         ))
@@ -230,6 +278,9 @@ async def quote_task(
         sufficient=balance.available >= cost,
         scope=scope or None,
         expires_at=quote.expires_at if quote else None,
+        pricing=(quote.pricing if quote else None) or pricing_mode(await get_app_settings(db)),
+        estimate=cost,
+        max_cost=(quote.reserved or cost) if quote else 0,
     )
 
 
@@ -325,27 +376,30 @@ async def start_paid_task(
 ) -> CreditQuote | None:
     """Aplica o limite mensal de consultas e reserva os creditos da tarefa, se paga.
 
-    Retorna a reserva (ou None quando a tarefa nao cobra creditos). Sem cotacao
-    confirmada para uma tarefa paga, responde 402 com code=quote_required: o app
-    mostra o custo ("Antes de comecar") e repete o pedido com quote_id. Com
-    credits_replace_query_limit ligado, tarefas pagas nao contam no limite mensal.
+    Retorna a reserva (ou None quando a tarefa nao cobra creditos). Custo fixo sem cotacao
+    confirmada: 402 com code=quote_required (o app mostra o custo e repete com quote_id).
+    Cobranca por uso sem quote_id: cota e reserva na hora. Saldo abaixo da estimativa: 402
+    insufficient_credits. Com credits_replace_query_limit ligado, tarefas pagas nao contam
+    no limite mensal.
     """
-    from app.services.credits import reserve, task_cost
+    from app.services.credits import quote_and_reserve, reserve
     from app.services.subscription import check_ai_limit
 
     app_settings = await get_app_settings(db)
-    cost = await task_cost(db, task_key, app_settings)
-    if cost is None or not app_settings.credits_replace_query_limit:
+    price = await task_price(db, task_key, app_settings, user)
+    if price is None or not app_settings.credits_replace_query_limit:
         check_ai_limit(user)
-    if cost is None:
+    if price is None:
         return None
-    if quote_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail={"code": "quote_required", "message": "Confirme o custo antes de continuar.",
-                    "task": task_key, "cost": cost},
-        )
     try:
+        if quote_id is None:
+            if price.pricing == "usage":
+                return await quote_and_reserve(db, user, task_key)
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail={"code": "quote_required", "message": "Confirme o custo antes de continuar.",
+                        "task": task_key, "cost": price.estimate},
+            )
         return await reserve(db, user, quote_id, task_key)
     except CreditError as exc:
         raise credit_http_error(exc)

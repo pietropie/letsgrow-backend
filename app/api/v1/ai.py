@@ -46,6 +46,7 @@ from app.services.bob_rules import compute_bob_steps
 from app.services.credits import capture, release
 from app.services.guard import guard_user_message
 from app.services.rag import prepare_chat, run_chat, stream_chat
+from app.services.ai_usage import UsageMeter
 from app.services import chat_attachments, chat_sources, storage
 from app.services.storage import BUCKET_EVENTS
 from app.services.upload_access import require_owned_upload
@@ -93,6 +94,7 @@ class ChatResponse(BaseModel):
     action: str | None = None              # ex: "watering", "topping", "flush"
     plant_id: str | None = None            # UUID da planta como string
     plant_name: str | None = None
+    credits_charged: int | None = None     # creditos cobrados por esta resposta (null = nao cobrou)
 
 
 class RegenerateRequest(BaseModel):
@@ -221,13 +223,26 @@ def _assistant_message(reply: str, sources: list[dict]) -> dict:
     return {"id": str(uuid.uuid4()), "role": "assistant", "content": reply, "timestamp": _now_iso(), "sources": sources}
 
 
-async def _deliver(db: AsyncSession, user: User, conversation: AIConversation, messages: list[dict], reservation) -> None:
-    """Grava a entrega: mensagens, contador de consultas e captura dos creditos, num commit so."""
+def _meter(reservation_id: uuid.UUID | None) -> UsageMeter | None:
+    """Medidor do custo de IA da tarefa cobrada (None = a tarefa nao cobra)."""
+    return UsageMeter(reservation_id) if reservation_id is not None else None
+
+
+async def _deliver(
+    db: AsyncSession, user: User, conversation: AIConversation, messages: list[dict], reservation,
+    meter: UsageMeter | None = None,
+) -> int | None:
+    """Grava a entrega: mensagens, contador de consultas e captura dos creditos, num commit so.
+
+    Devolve os creditos cobrados (None = nao cobrou)."""
     conversation.messages = messages
     user.ai_queries_this_month += 1
+    charged = None
     if reservation is not None:
-        await capture(db, reservation, task_ref=str(conversation.id))
+        await capture(db, reservation, task_ref=str(conversation.id), cost_usd=meter.known_cost if meter else None)
+        charged = reservation.cost
     await db.commit()
+    return charged
 
 
 async def _own_conversation(db: AsyncSession, conversation_id, user_id) -> AIConversation:
@@ -277,6 +292,7 @@ async def chat_endpoint(
 
     try:
         prepared = await prepare_chat(db, current_user.id, conversation.messages or [], message, grow, plant, images, keys)
+        prepared.meter = _meter(reservation_id)
         reply = await run_chat(db, prepared)
     except Exception:
         # Falha tecnica sem entrega: descarta a conversa nao gravada e devolve a reserva.
@@ -286,12 +302,14 @@ async def chat_endpoint(
     rec_id, rec_action, rec_plant_id, rec_plant_name = await _recommendation(db, current_user, plant)
     user_msg = _user_message(message, keys, len(images))
     assistant_msg = _assistant_message(reply, prepared.sources)
-    await _deliver(db, current_user, conversation, [*(conversation.messages or []), user_msg, assistant_msg], reservation)
+    charged = await _deliver(
+        db, current_user, conversation, [*(conversation.messages or []), user_msg, assistant_msg], reservation, prepared.meter,
+    )
 
     return ChatResponse(
         conversation_id=conversation.id, reply=reply, message_id=assistant_msg["id"], user_message_id=user_msg["id"],
         sources=prepared.sources, recommendation_id=rec_id, action=rec_action, plant_id=rec_plant_id,
-        plant_name=rec_plant_name,
+        plant_name=rec_plant_name, credits_charged=charged,
     )
 
 
@@ -350,6 +368,7 @@ async def regenerate_endpoint(
     reservation_id = reservation.id if reservation is not None else None
     try:
         prepared = await prepare_chat(db, current_user.id, messages[: index - 1], question["content"], grow, plant, images, keys)
+        prepared.meter = _meter(reservation_id)
         reply = await run_chat(db, prepared)
     except Exception:
         await _release(db, reservation_id, "Falha técnica")
@@ -359,11 +378,11 @@ async def regenerate_endpoint(
     previous = [*target.get("previous", []), {"id": target["id"], "content": target["content"], "timestamp": target.get("timestamp")}]
     new_msg["previous"] = previous[-_PREVIOUS_VERSIONS:]
     new_msg["regenerated_from"] = target["id"]
-    await _deliver(db, current_user, conversation, [*messages[:index], new_msg], reservation)
+    charged = await _deliver(db, current_user, conversation, [*messages[:index], new_msg], reservation, prepared.meter)
 
     return ChatResponse(
         conversation_id=conversation.id, reply=reply, message_id=new_msg["id"], user_message_id=question.get("id"),
-        sources=prepared.sources,
+        sources=prepared.sources, credits_charged=charged,
     )
 
 
@@ -405,6 +424,7 @@ async def stream_events(
             prepared = await prepare_chat(
                 db, user_id, (conversation.messages if conversation else []) or [], message, grow, plant, images, keys,
             )
+            prepared.meter = _meter(reservation_id)
             subject = f" da {plant.display_name or plant.strain_name}" if plant else (f" de {grow.name}" if grow else "")
             yield _sse("status", {
                 "stage": "context", "records": prepared.record_count,
@@ -443,11 +463,15 @@ async def stream_events(
             rec_id, rec_action, rec_plant_id, rec_plant_name = await _recommendation(db, user, plant)
             user_msg = _user_message(message, keys, len(images))
             assistant_msg = _assistant_message(reply, prepared.sources)
-            await _deliver(db, user, conversation, [*(conversation.messages or []), user_msg, assistant_msg], reservation)
+            charged = await _deliver(
+                db, user, conversation, [*(conversation.messages or []), user_msg, assistant_msg], reservation,
+                prepared.meter,
+            )
         yield _sse("sources", {"sources": prepared.sources})
         yield _sse("done", {
             "conversation_id": str(conversation.id), "message_id": assistant_msg["id"], "user_message_id": user_msg["id"],
             "recommendation_id": rec_id, "action": rec_action, "plant_id": rec_plant_id, "plant_name": rec_plant_name,
+            "credits_charged": charged,
         })
 
 

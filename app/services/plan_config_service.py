@@ -78,7 +78,7 @@ SEED_DEFAULTS = [
         "price_brl": 89.90,
         "price_display": "R$ 89,90",
         "period_display": "por mes",
-        "badge_text": "Sem limites",
+        "badge_text": None,
         "max_plants": settings.PRO_MAX_PLANTS,
         "max_grows": settings.PRO_MAX_GROWS,
         "max_pots_per_grow": settings.PRO_MAX_POTS_PER_GROW,

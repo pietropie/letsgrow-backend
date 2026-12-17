@@ -1,5 +1,6 @@
 from app.models.account import AccountDeletionRequest, DataExportRequest, SupportMessage
 from app.models.ai_config import AIConfig
+from app.models.ai_usage import AIModelPrice, AIUsage
 from app.models.app_settings import AppSettings
 from app.models.base import Base
 from app.models.billing import PaymentEvent, PlanPrice, Subscription
@@ -35,6 +36,8 @@ __all__ = [
     "AIConversation",
     "Strain",
     "AIConfig",
+    "AIModelPrice",
+    "AIUsage",
     "AppSettings",
     "LandingLead",
     "LandingPage",
