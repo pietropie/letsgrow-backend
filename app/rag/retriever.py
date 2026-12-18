@@ -39,7 +39,11 @@ async def retrieve_chunks(
     query: str,
     grow: Grow | None = None,
     top_k: int = 4,
+    *,
+    user_id=None,
+    usage_feature: str = "knowledge_search",
 ) -> list[KnowledgeChunk]:
+    from app.services import ai_usage
     from app.services.rag import get_ai_context
 
     config, _, embeddings = await get_ai_context(db)
@@ -53,6 +57,11 @@ async def retrieve_chunks(
         provider=config.embedding_provider,
         model=config.embedding_model,
         dimensions=config.embedding_dimensions,
+    )
+    # So mede o custo (calibracao): nao cobra creditos do usuario.
+    await ai_usage.record_embedding(
+        [query], feature=usage_feature, provider=config.embedding_provider, model=config.embedding_model,
+        user_id=user_id if user_id is not None else getattr(grow, "user_id", None),
     )
 
     phase = await _get_dominant_phase(db, grow)

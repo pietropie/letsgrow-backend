@@ -8,7 +8,7 @@ informou e o custo em dolar calculado com o preco vigente em ai_model_prices.
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -21,6 +21,10 @@ AI_FEATURES = {
     "photo_analysis": "Análise de fotos do diário",
     "admin_extract": "Admin: extração de conversa",
     "admin_improve": "Admin: melhorar mensagem",
+    "daily_brief": "Resumo diário do Bobby (grátis)",
+    "knowledge_search": "Busca na base de conhecimento (embedding)",
+    "knowledge_index": "Indexação da base de conhecimento (embedding)",
+    "admin_embedding": "Admin: aprovar trecho e testar a busca (embedding)",
 }
 
 
@@ -67,6 +71,9 @@ class AIUsage(Base):
     # Inclui o raciocinio; reasoning_tokens e so o detalhe
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     reasoning_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # True = tokens estimados pelo tamanho do texto (resposta cancelada no meio, embeddings:
+    # o fornecedor nao informou a contagem)
+    tokens_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # null = modelo sem preco cadastrado na hora da chamada
     cost_usd: Mapped[float | None] = mapped_column(Numeric(14, 8), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, nullable=False, index=True)

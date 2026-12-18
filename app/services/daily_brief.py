@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.event import GrowEvent
 from app.models.plant import Plant
 from app.rag.prompts import TOPIC_LIMITS
-from app.services import ai_provider
+from app.services import ai_usage
 from app.services.bob_accountability import upsert_actionable_recommendations
 from app.services.bob_env import load_latest_env
 from app.services.bob_rules import BobStep, compute_bob_steps
@@ -216,7 +216,11 @@ _TIER_PREFIX: dict[str, str] = {
 }
 
 
-async def _generate_brief_text(plant_steps: list[tuple[str, list[BobStep]]]) -> str:
+async def _generate_brief_text(
+    plant_steps: list[tuple[str, list[BobStep]]],
+    db: AsyncSession | None = None,
+    user_id: uuid.UUID | None = None,
+) -> str:
     lines: list[str] = []
     for strain_name, steps in plant_steps:
         if steps:
@@ -232,19 +236,37 @@ async def _generate_brief_text(plant_steps: list[tuple[str, list[BobStep]]]) -> 
     human_msg = f"Situacao atual das plantas:\n{context}\n\nGere o briefing diario."
 
     try:
-        llm = await ai_provider.get_chat_model()
+        # Mesmo modelo configurado no admin para o chat. O resumo e gratis (nao cobra
+        # creditos), mas o custo entra na medicao de uso.
+        from app.services.rag import get_ai_context
+
+        config, llm, _ = await get_ai_context(db)
         messages = [
             SystemMessage(content=_BRIEF_SYSTEM),
             HumanMessage(content=human_msg),
         ]
         resp = await llm.ainvoke(messages)
-        return resp.content.strip()
+        await ai_usage.record(
+            resp, feature="daily_brief", provider=getattr(config, "provider", ""),
+            model=getattr(config, "chat_model", ""), user_id=user_id,
+        )
+        text = _text_of(resp.content)
+        if not text:
+            raise ValueError("resposta vazia do modelo")
+        return text
     except Exception as exc:
         logger.error("LLM brief falhou: %s", exc)
         for _, steps in plant_steps:
             if steps:
                 return steps[0].message
         return "Confira suas plantas hoje e registre qualquer novidade no diário."
+
+
+def _text_of(content) -> str:
+    """Texto da resposta (alguns provedores devolvem uma lista de blocos)."""
+    if isinstance(content, list):
+        content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+    return (content or "").strip()
 
 
 # ─── API principal ────────────────────────────────────────────────────────────
@@ -334,7 +356,7 @@ async def generate_daily_brief(
     reason_tags = _extract_reason_tags(plant_steps, list(plants))
 
     # Gera texto via LLM
-    body = await _generate_brief_text(plant_steps)
+    body = await _generate_brief_text(plant_steps, db, user_id)
 
     # Título dinâmico
     if len(critical_plants) > 1:

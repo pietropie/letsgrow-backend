@@ -1,7 +1,7 @@
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from sqlalchemy import select, text
@@ -130,6 +130,13 @@ class PreparedChat:
     has_images: bool
     user_id: object = None             # dono da conversa (registro do consumo de IA)
     meter: object = None               # ai_usage.UsageMeter da cobranca (None = tarefa sem cobranca)
+    # Estado do streaming, para registrar o consumo se o cliente cancelar no meio
+    stream_config: object = None
+    stream_feature: str = "chat"
+    stream_total: object = None         # soma dos pedacos recebidos (pode trazer usage_metadata)
+    stream_messages: list = field(default_factory=list)
+    stream_parts: list = field(default_factory=list)
+    stream_recorded: bool = True        # True = nada pendente de registro
 
 
 # Pergunta sobre o cultivo como um todo: aí as cobranças de todas as plantas fazem sentido
@@ -207,7 +214,7 @@ async def prepare_chat(
                 grow_ctx = await build_grow_context(db, grow)
 
         # Retrieve relevant knowledge chunks
-        chunks = await retrieve_chunks(db, user_message, grow, top_k=4)
+        chunks = await retrieve_chunks(db, user_message, grow, top_k=4, user_id=user_id)
         # Política da Play também na busca: chunks antigos (ainda não reindexados) e os
         # aprovados de conversas passam pelo mesmo filtro da indexação.
         texts = [
@@ -311,36 +318,81 @@ async def run_chat(db: AsyncSession, prepared: PreparedChat) -> str:
 
 
 async def stream_chat(db: AsyncSession, prepared: PreparedChat):
-    """Gera os pedacos de texto da resposta (LLM em streaming), com o mesmo fallback de visao."""
+    """Gera os pedacos de texto da resposta (LLM em streaming), com o mesmo fallback de visao.
+
+    Se o cliente cancelar no meio, o gerador para sem registrar: quem consome chama
+    record_cancelled_stream, que grava o que ja foi gerado (ver PreparedChat.stream_*)."""
     config, llm, _ = await get_ai_context(db)
+    prepared.stream_config = config
     sent = False
-    total = None
+    _start_stream(prepared, "chat", prepared.lc_messages)
     try:
         async for chunk in llm.astream(prepared.lc_messages):
-            total = ai_usage.merge_chunks(total, chunk)
-            piece = getattr(chunk, "content", chunk)
-            if isinstance(piece, list):  # alguns provedores devolvem blocos
-                piece = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in piece)
+            prepared.stream_total = ai_usage.merge_chunks(prepared.stream_total, chunk)
+            piece = _piece_text(chunk)
             if piece:
                 sent = True
+                prepared.stream_parts.append(piece)
                 yield piece
     except Exception as err:
         if not prepared.has_images or sent:
-            await _record_usage(config, total, "chat", prepared.user_id, prepared.meter)
+            await _record_stream(prepared)
             raise
         logger.warning("Streaming com imagens falhou (%s). Retentando sem imagens.", err)
-        retry = None
+        prepared.stream_recorded = True  # tentativa com imagens sem resposta: nada a registrar (como antes)
+        _start_stream(prepared, "chat_text_retry", prepared.text_only_messages)
         try:
             async for chunk in llm.astream(prepared.text_only_messages):
-                retry = ai_usage.merge_chunks(retry, chunk)
-                piece = getattr(chunk, "content", chunk)
+                prepared.stream_total = ai_usage.merge_chunks(prepared.stream_total, chunk)
+                piece = _piece_text(chunk)
                 if piece:
+                    prepared.stream_parts.append(piece)
                     yield piece
-        finally:
-            await _record_usage(config, retry, "chat_text_retry", prepared.user_id, prepared.meter)
+        except Exception:
+            await _record_stream(prepared)
+            raise
+        await _record_stream(prepared)
         yield VISION_FALLBACK_NOTE
         return
-    await _record_usage(config, total, "chat", prepared.user_id, prepared.meter)
+    await _record_stream(prepared)
+
+
+def _piece_text(chunk) -> str:
+    piece = getattr(chunk, "content", chunk)
+    if isinstance(piece, list):  # alguns provedores devolvem blocos
+        piece = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in piece)
+    return piece or ""
+
+
+def _start_stream(prepared: PreparedChat, feature: str, messages: list) -> None:
+    prepared.stream_feature = feature
+    prepared.stream_messages = messages
+    prepared.stream_total = None
+    prepared.stream_parts = []
+    prepared.stream_recorded = False
+
+
+async def _record_stream(prepared: PreparedChat, *, estimate: bool = False) -> None:
+    """Registra a chamada em streaming uma vez so. estimate=True (cancelamento): sem a contagem
+    do fornecedor, os tokens sao estimados pelo prompt e pelo texto ja gerado."""
+    if prepared.stream_recorded:
+        return
+    prepared.stream_recorded = True
+    config = prepared.stream_config
+    fallback = (
+        ai_usage.estimated_usage(prepared.stream_messages, "".join(prepared.stream_parts)) if estimate else None
+    )
+    await ai_usage.record(
+        prepared.stream_total, feature=prepared.stream_feature, provider=getattr(config, "provider", ""),
+        model=getattr(config, "chat_model", ""), user_id=prepared.user_id, meter=prepared.meter,
+        fallback_usage=fallback,
+    )
+
+
+async def record_cancelled_stream(prepared: PreparedChat | None) -> None:
+    """Resposta cancelada pelo cliente: grava os tokens ja consumidos (estimados se preciso)."""
+    if prepared is not None:
+        await _record_stream(prepared, estimate=True)
 
 
 async def chat(

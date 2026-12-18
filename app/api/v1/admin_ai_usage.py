@@ -83,6 +83,8 @@ class UsageGroup(BaseModel):
     cost_usd_avg: float | None
     cost_usd_p95: float | None
     unpriced_calls: int
+    # Chamadas com tokens estimados pelo tamanho do texto (cancelada no meio, embeddings)
+    estimated_calls: int = 0
 
 
 class UsageDay(BaseModel):
@@ -212,6 +214,7 @@ def _group(key: str, label: str, rows: list[AIUsage]) -> UsageGroup:
         cost_usd_avg=round(sum(costs) / len(costs), 8) if costs else None,
         cost_usd_p95=_p95(costs),
         unpriced_calls=count - len(costs),
+        estimated_calls=sum(1 for r in rows if r.tokens_estimated),
     )
 
 

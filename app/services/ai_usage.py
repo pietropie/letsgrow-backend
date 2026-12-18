@@ -123,17 +123,26 @@ async def _write(row_data: dict, provider: str, model: str, response_model: str 
 
 async def record(
     message, *, feature: str, provider: str, model: str, user_id=None, meter: UsageMeter | None = None,
+    fallback_usage: dict | None = None,
 ) -> Decimal | None:
-    """Grava o consumo de uma chamada e devolve o custo em USD (None se desconhecido). Nunca levanta erro."""
+    """Grava o consumo de uma chamada e devolve o custo em USD (None se desconhecido). Nunca levanta erro.
+
+    fallback_usage: tokens estimados, usados so quando o fornecedor nao informou a contagem
+    (a linha sai com tokens_estimated=True)."""
     cost = None
     try:
         usage = extract_usage(message)
+        estimated = False
+        if usage is None and fallback_usage and (fallback_usage["input_tokens"] or fallback_usage["output_tokens"]):
+            usage = {"cached_input_tokens": 0, "reasoning_tokens": 0, **fallback_usage}
+            estimated = True
         if usage is None:
             return None
         response_model = response_model_of(message)
         row = {
             "user_id": user_id, "feature": feature, "provider": (provider or "")[:20], "model": (model or "")[:100],
-            "response_model": response_model, "quote_id": meter.quote_id if meter else None, **usage,
+            "response_model": response_model, "quote_id": meter.quote_id if meter else None,
+            "tokens_estimated": estimated, **usage,
         }
         cost = await asyncio.wait_for(_write(row, provider, model, response_model), timeout=_RECORD_TIMEOUT)
     except Exception as exc:  # noqa: BLE001 — medicao nunca derruba a resposta
@@ -142,6 +151,50 @@ async def record(
         if meter is not None:
             meter.add(cost)
     return cost
+
+
+# ─── Estimativa de tokens (quando o fornecedor nao informa a contagem) ────────
+#
+# ~4 caracteres por token e a media dos tokenizadores em texto latino; cada imagem conta
+# 258 tokens (o minimo do Gemini por imagem). Serve para calibrar, nao para auditoria:
+# as linhas estimadas ficam marcadas com tokens_estimated.
+
+CHARS_PER_TOKEN = 4
+TOKENS_PER_IMAGE = 258
+
+
+def estimate_tokens(text: str | None) -> int:
+    return -(-len(text) // CHARS_PER_TOKEN) if text else 0
+
+
+def estimate_prompt_tokens(messages) -> int:
+    total = 0
+    for message in messages or []:
+        content = getattr(message, "content", message)
+        if isinstance(content, str):
+            total += estimate_tokens(content)
+            continue
+        for block in content or []:
+            if isinstance(block, dict) and block.get("type") == "text":
+                total += estimate_tokens(block.get("text"))
+            elif isinstance(block, dict):
+                total += TOKENS_PER_IMAGE
+            else:
+                total += estimate_tokens(str(block))
+    return total
+
+
+def estimated_usage(messages, output_text: str | None) -> dict:
+    return {"input_tokens": estimate_prompt_tokens(messages), "output_tokens": estimate_tokens(output_text)}
+
+
+async def record_embedding(texts: list[str], *, feature: str, provider: str, model: str, user_id=None) -> Decimal | None:
+    """Custo de uma chamada de embedding (tokens estimados: os clientes nao devolvem a contagem).
+
+    So mede: nao entra no medidor da tarefa, entao nao cobra creditos do usuario."""
+    model = model[len("models/"):] if (model or "").startswith("models/") else model
+    usage = {"input_tokens": sum(estimate_tokens(t) for t in texts), "output_tokens": 0}
+    return await record(None, feature=feature, provider=provider, model=model, user_id=user_id, fallback_usage=usage)
 
 
 def merge_chunks(total, chunk):

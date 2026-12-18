@@ -315,6 +315,11 @@ async def admin_approve_chunk(
         model=config.embedding_model,
         dimensions=config.embedding_dimensions,
     )
+    from app.services import ai_usage
+
+    await ai_usage.record_embedding(
+        [chunk.content], feature="admin_embedding", provider=config.embedding_provider, model=config.embedding_model,
+    )
     chunk.embedding = vector
     chunk.status = "active"
 

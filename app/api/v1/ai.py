@@ -45,7 +45,7 @@ from app.services.bob_env import load_latest_env
 from app.services.bob_rules import compute_bob_steps
 from app.services.credits import capture, release
 from app.services.guard import guard_user_message
-from app.services.rag import prepare_chat, run_chat, stream_chat
+from app.services.rag import prepare_chat, record_cancelled_stream, run_chat, stream_chat
 from app.services.ai_usage import UsageMeter
 from app.services import chat_attachments, chat_sources, storage
 from app.services.storage import BUCKET_EVENTS
@@ -185,6 +185,28 @@ async def _release(db: AsyncSession, reservation_id: uuid.UUID | None, reason: s
     quote = await db.get(CreditQuote, reservation_id)
     if quote is not None:
         await release(db, quote, reason)
+
+
+async def _settle_cancelled(db: AsyncSession, reservation_id: uuid.UUID | None, prepared) -> None:
+    """Resposta cancelada pelo cliente: grava os tokens ja consumidos e, na cobranca, captura o
+    custo real deles (nunca acima do reservado). Preco fixo, sem chamada de IA ou sem custo conhecido:
+    devolve a reserva inteira. Nada da conversa e gravado."""
+    await record_cancelled_stream(prepared)
+    meter = getattr(prepared, "meter", None)
+    cost = meter.known_cost if meter is not None else None
+    if reservation_id is None or not cost:
+        await _release(db, reservation_id, "Cancelada pelo usuário")
+        return
+    await db.rollback()
+    quote = await db.get(CreditQuote, reservation_id)
+    if quote is None:
+        return
+    if quote.pricing != "usage":  # preco fixo nao tem custo real: cancelada nao cobra (como antes)
+        await release(db, quote, "Cancelada pelo usuário")
+        return
+    await capture(db, quote, task_ref=None, cost_usd=cost)
+    quote.failure_reason = "Cancelada pelo usuário"
+    await db.commit()
 
 
 async def _recommendation(db: AsyncSession, user: User, plant: Plant | None) -> tuple[str | None, str | None, str | None, str | None]:
@@ -414,8 +436,10 @@ async def stream_events(
     keys: list[str | None],
     reservation_id: uuid.UUID | None,
 ):
-    """Eventos SSE da resposta. Cancelada antes do `done`: nada e salvo, contado ou cobrado."""
+    """Eventos SSE da resposta. Cancelada antes do `done`: a conversa nao e salva nem contada;
+    o que a IA ja gerou e registrado e cobrado pelo custo real (ver _settle_cancelled)."""
     async with stream_session() as db:
+        prepared = None
         try:
             user = await db.get(User, user_id)
             conversation = await db.get(AIConversation, conversation_id) if conversation_id else None
@@ -440,7 +464,7 @@ async def stream_events(
                 raise _Cancelled()
         except (_Cancelled, asyncio.CancelledError, GeneratorExit):
             with anyio.CancelScope(shield=True):
-                await _release(db, reservation_id, "Cancelada pelo usuário")
+                await _settle_cancelled(db, reservation_id, prepared)
             logger.info("Bobby: resposta cancelada pelo cliente (user=%s)", user_id)
             return
         except Exception as err:
@@ -487,7 +511,8 @@ async def chat_stream_endpoint(
     Erros de validacao, limite ou creditos chegam como HTTP normal (antes do streaming).
     Eventos: `status` {stage, records, text}, `delta` {text}, `sources` {sources[]},
     `done` {conversation_id, message_id, user_message_id, ...} ou `error` {message}.
-    Se o cliente fechar a conexao antes do `done`, a reserva e devolvida e nada e gravado.
+    Se o cliente fechar a conexao antes do `done`, a conversa nao e gravada; o que a IA ja
+    gerou e registrado e, com creditos por uso, cobrado pelo custo real (o resto da reserva volta).
     """
     message = await _guarded(db, current_user, body.message)
     await _scope(db, current_user.id, body.grow_id, body.plant_id)

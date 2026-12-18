@@ -215,7 +215,7 @@ async def knowledge_search(
     db: AsyncSession = Depends(get_db),
 ):
     """Mesma busca vetorial do chat (embedding ativo em /admin/ia), sem filtro de fase."""
-    chunks = await retrieve_chunks(db, body.query, None, top_k=body.top_k)
+    chunks = await retrieve_chunks(db, body.query, None, top_k=body.top_k, usage_feature="admin_embedding")
     return [
         KnowledgeSearchHit(
             source_file=c.source_file, content=c.content or "",

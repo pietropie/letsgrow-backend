@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.ai_config import AIConfig
 from app.models.knowledge import KnowledgeChunk
 from app.rag.content_policy import is_blocked_path, is_blocked_tag, sanitize_markdown
-from app.services import ai_provider
+from app.services import ai_provider, ai_usage
 
 # Tags from frontmatter that map to phase relevance
 _PHASE_TAG_MAP = {
@@ -171,6 +171,9 @@ async def index_documents(
         vectors = await ai_provider.embed_documents(
             embeddings, sections,
             provider=embed_provider, model=embed_model, dimensions=embed_dims,
+        )
+        await ai_usage.record_embedding(
+            sections, feature="knowledge_index", provider=embed_provider, model=embed_model,
         )
 
         await db.execute(
