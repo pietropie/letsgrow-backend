@@ -297,11 +297,11 @@ async def run_chat(db: AsyncSession, prepared: PreparedChat) -> str:
     if not prepared.has_images:
         response = await llm.ainvoke(prepared.lc_messages)
         await _record_usage(config, response, "chat", prepared.user_id, prepared.meter)
-        return response.content
+        return _reply_text(response)
     try:
         response = await llm.ainvoke(prepared.lc_messages)
         await _record_usage(config, response, "chat", prepared.user_id, prepared.meter)
-        return response.content
+        return _reply_text(response)
     except Exception as vision_err:
         logger.warning(
             "Falha ao processar imagens com o LLM configurado (%s). "
@@ -311,10 +311,18 @@ async def run_chat(db: AsyncSession, prepared: PreparedChat) -> str:
         try:
             response = await llm.ainvoke(prepared.text_only_messages)
             await _record_usage(config, response, "chat_text_retry", prepared.user_id, prepared.meter)
-            return response.content + VISION_FALLBACK_NOTE
+            return _reply_text(response) + VISION_FALLBACK_NOTE
         except Exception as text_err:
             logger.error("Falha total no chat, inclusive sem imagens: %s", text_err)
             raise
+
+
+def _reply_text(response) -> str:
+    """Texto da resposta do chat. Vazio conta como falha: a reserva volta e nada e gravado."""
+    text = ai_provider.response_text(response)
+    if not text.strip():
+        raise RuntimeError("O modelo respondeu sem texto")
+    return text
 
 
 async def stream_chat(db: AsyncSession, prepared: PreparedChat):
@@ -358,10 +366,7 @@ async def stream_chat(db: AsyncSession, prepared: PreparedChat):
 
 
 def _piece_text(chunk) -> str:
-    piece = getattr(chunk, "content", chunk)
-    if isinstance(piece, list):  # alguns provedores devolvem blocos
-        piece = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in piece)
-    return piece or ""
+    return ai_provider.response_text(chunk)
 
 
 def _start_stream(prepared: PreparedChat, feature: str, messages: list) -> None:
@@ -645,7 +650,9 @@ async def analyze_event_photos(db: AsyncSession, *, plant: Plant, event, meter=N
     config, llm, _ = await get_ai_context(db)
     response = await llm.ainvoke([HumanMessage(content=content_blocks)])
     await _record_usage(config, response, "photo_analysis", plant.user_id, meter)
-    text = response.content
+    text = ai_provider.response_text(response)
+    if not text.strip():
+        raise RuntimeError("O modelo respondeu sem texto")
 
     # Tenta extrair JSON da resposta (o LLM as vezes envolve em ```json ... ```)
     import json as _json

@@ -655,6 +655,16 @@ async def analyze_event(
 
         meter = UsageMeter(reservation_id) if reservation_id is not None else None
         analysis = await analyze_event_photos(db, plant=plant, event=event, meter=meter)
+        # Monta a resposta antes de cobrar: se ela nao fecha, nada e cobrado.
+        result = EventAnalysisResponse(
+            event_id=event.id,
+            status=analysis["status"],
+            resumo=analysis["resumo"],
+            problemas=analysis["problemas"],
+            recomendacoes=analysis["recomendacoes"],
+            observacao_foto=analysis.get("observacao_foto"),
+            photos_analyzed=len(event.photo_keys),
+        )
     except Exception:
         # O erro do provedor (modelo, API) fica no log; o app recebe uma mensagem genérica
         logger.exception("Análise de fotos falhou (evento %s)", event.id)
@@ -666,22 +676,11 @@ async def analyze_event(
 
     # Incrementa contador de uso de IA (planos com limite: free, jardineiro)
     current_user.ai_queries_this_month += 1
-    charged = None
     if reservation is not None:
         await capture(db, reservation, task_ref=str(event.id), cost_usd=meter.known_cost if meter else None)
-        charged = reservation.cost
+        result.credits_charged = reservation.cost
     await db.commit()
-
-    return EventAnalysisResponse(
-        event_id=event.id,
-        status=analysis["status"],
-        resumo=analysis["resumo"],
-        problemas=analysis["problemas"],
-        recomendacoes=analysis["recomendacoes"],
-        observacao_foto=analysis.get("observacao_foto"),
-        photos_analyzed=len(event.photo_keys),
-        credits_charged=charged,
-    )
+    return result
 
 
 @router.get("/{plant_id}/bob-tip", response_model=BobTipResponse | None)

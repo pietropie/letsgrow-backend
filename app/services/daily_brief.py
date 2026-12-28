@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.event import GrowEvent
 from app.models.plant import Plant
 from app.rag.prompts import TOPIC_LIMITS
-from app.services import ai_usage
+from app.services import ai_provider, ai_usage
 from app.services.bob_accountability import upsert_actionable_recommendations
 from app.services.bob_env import load_latest_env
 from app.services.bob_rules import BobStep, compute_bob_steps
@@ -263,10 +263,7 @@ async def _generate_brief_text(
 
 
 def _text_of(content) -> str:
-    """Texto da resposta (alguns provedores devolvem uma lista de blocos)."""
-    if isinstance(content, list):
-        content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
-    return (content or "").strip()
+    return ai_provider.response_text(content).strip()
 
 
 # ─── API principal ────────────────────────────────────────────────────────────

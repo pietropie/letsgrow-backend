@@ -152,3 +152,29 @@ async def embed_query(embeddings, text: str, *, provider: str, model: str, dimen
     if provider == "openai":
         return await embeddings.aembed_query(text, dimensions=dimensions)
     return await embeddings.aembed_query(text)
+
+
+# ─── Texto da resposta ───────────────────────────────────────────────────────
+#
+# O langchain-google-genai devolve `content` como lista de blocos para os modelos
+# Gemini 3 ou mais novos ({"type": "text", "text": ...}, as vezes com um bloco
+# "thinking" antes); os demais provedores devolvem uma string. Todo texto lido de
+# uma resposta passa por aqui.
+
+def response_text(message_or_content) -> str:
+    """Texto de uma resposta ou pedaco do LLM. Junta so os blocos de texto (ignora
+    raciocinio, codigo e outros) e nunca levanta erro."""
+    content = getattr(message_or_content, "content", message_or_content)
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type", "text") == "text" and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return str(content)

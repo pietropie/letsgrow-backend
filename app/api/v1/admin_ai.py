@@ -13,6 +13,7 @@ All routes require a valid ADMIN_TOKEN header (reusing the existing admin depend
 """
 
 import json
+import logging
 import uuid
 from datetime import datetime
 
@@ -25,9 +26,10 @@ from app.api.v1.admin import require_admin_token as require_admin
 from app.database import get_db
 from app.models.knowledge import AIConversation, KnowledgeChunk
 from app.models.user import User
-from app.services import ai_usage
+from app.services import ai_provider, ai_usage
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
@@ -178,6 +180,65 @@ async def admin_get_conversation_chunks(
     return result.scalars().all()
 
 
+_SOURCE_TYPES = {"concept", "technique", "problem", "strain", "insumo", "user_experience"}
+
+
+def _json_array(text: str, *, keys: tuple[str, ...] = ()) -> list | None:
+    """Array JSON da resposta do LLM, tolerando cercas de markdown e texto em volta.
+
+    Aceita tambem um objeto com a lista numa das `keys`. None = nao ha JSON utilizavel."""
+    text = (text or "").strip()
+    candidates = [text]
+    if "```" in text:
+        candidates += [part[4:] if part.startswith("json") else part for part in text.split("```")[1::2]]
+    for opening, closing in (("[", "]"), ("{", "}")):
+        start, end = text.find(opening), text.rfind(closing)
+        if start != -1 and end > start:
+            candidates.append(text[start:end + 1])
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate.strip())
+        except ValueError:
+            continue
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            for key in keys:
+                if isinstance(data.get(key), list):
+                    return data[key]
+    return None
+
+
+def _str_list(value) -> list[str] | None:
+    if not isinstance(value, list):
+        return None
+    items = [v.strip() for v in value if isinstance(v, str) and v.strip()]
+    return items or None
+
+
+def _chunk_fields(item) -> dict | None:
+    """Campos de um rascunho a partir de um item do LLM; None se o item nao serve."""
+    if not isinstance(item, dict):
+        return None
+    content = item.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    source_type = item.get("source_type")
+    try:
+        confidence = min(max(float(item.get("confidence", 0.5)), 0.0), 1.0)
+    except (TypeError, ValueError):
+        confidence = 0.5
+    reasoning = item.get("reasoning")
+    return {
+        "content": content.strip(),
+        "source_type": source_type if source_type in _SOURCE_TYPES else "user_experience",
+        "phase_relevance": _str_list(item.get("phase_relevance")),
+        "tags": _str_list(item.get("tags")),
+        "confidence_score": confidence,
+        "extraction_reasoning": reasoning.strip() if isinstance(reasoning, str) and reasoning.strip() else None,
+    }
+
+
 @router.post("/ai/conversations/{conversation_id}/extract", response_model=ExtractResponse)
 async def admin_extract_conversation(
     conversation_id: uuid.UUID,
@@ -210,41 +271,30 @@ async def admin_extract_conversation(
         HumanMessage(content=user_prompt),
     ]
 
-    response = await llm.ainvoke(lc_messages)
-    await ai_usage.record(response, feature="admin_extract", provider=config.provider, model=config.chat_model)
-    raw = response.content.strip()
-
-    # Parse JSON — be forgiving of markdown code fences
-    if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
-    raw = raw.strip().rstrip("`").strip()
-
     try:
-        extracted: list[dict] = json.loads(raw)
-        if not isinstance(extracted, list):
-            extracted = []
-    except json.JSONDecodeError:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"LLM retornou JSON invalido: {raw[:200]}",
-        )
+        response = await llm.ainvoke(lc_messages)
+    except Exception:
+        logger.exception("Extração com IA falhou ao chamar o modelo (conversa %s)", conversation_id)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail="A IA não respondeu agora. Tente de novo em instantes.")
+    await ai_usage.record(response, feature="admin_extract", provider=config.provider, model=config.chat_model)
+    extracted = _json_array(ai_provider.response_text(response), keys=("insights", "items", "chunks"))
+    if extracted is None:
+        logger.warning("Extração com IA: resposta fora do formato JSON (conversa %s)", conversation_id)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail="A IA respondeu fora do formato esperado. Tente extrair de novo.")
 
+    # Lista vazia e resultado valido ("nenhum insight"). Itens malformados sao ignorados.
     created_chunks: list[KnowledgeChunk] = []
     for item in extracted:
-        if not item.get("content"):
+        fields = _chunk_fields(item)
+        if fields is None:
             continue
         chunk = KnowledgeChunk(
-            content=item["content"],
             source_file=f"conversation:{conversation_id}",
-            source_type=item.get("source_type", "user_experience"),
-            phase_relevance=item.get("phase_relevance"),
-            tags=item.get("tags"),
             status="draft",
-            confidence_score=float(item.get("confidence", 0.5)),
             source_conversation_id=conversation_id,
-            extraction_reasoning=item.get("reasoning"),
+            **fields,
             # embedding will be generated on approve
         )
         db.add(chunk)
@@ -396,26 +446,18 @@ async def improve_injection_message(
         HumanMessage(content=user_prompt),
     ]
 
-    response = await llm.ainvoke(lc_messages)
-    await ai_usage.record(response, feature="admin_improve", provider=config.provider, model=config.chat_model)
-    raw = response.content.strip()
-
-    # Strip markdown fences if present
-    if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
-    raw = raw.strip().rstrip("`").strip()
-
     try:
-        suggestions: list[str] = json.loads(raw)
-        if not isinstance(suggestions, list):
-            suggestions = []
-        suggestions = [s for s in suggestions if isinstance(s, str)][:5]
-    except json.JSONDecodeError:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"LLM retornou JSON inválido: {raw[:200]}",
-        )
+        response = await llm.ainvoke(lc_messages)
+    except Exception:
+        logger.exception("Melhorar mensagem de bloqueio: falha ao chamar o modelo")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail="A IA não respondeu agora. Tente de novo em instantes.")
+    await ai_usage.record(response, feature="admin_improve", provider=config.provider, model=config.chat_model)
+    parsed = _json_array(ai_provider.response_text(response), keys=("suggestions", "mensagens"))
+    if parsed is None:
+        logger.warning("Melhorar mensagem de bloqueio: resposta fora do formato JSON")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail="A IA respondeu fora do formato esperado. Tente de novo.")
+    suggestions = [s.strip() for s in parsed if isinstance(s, str) and s.strip()][:5]
 
     return ImproveInjectionMessageResponse(suggestions=suggestions)
