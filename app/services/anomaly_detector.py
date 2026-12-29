@@ -9,6 +9,7 @@ from app.models.bob import BobAnomaly
 from app.models.event import GrowEvent
 from app.models.plant import Plant
 from app.services.bob_rules import classify_substrate
+from app.services.brazil_time import brazil_date, brazil_today
 
 # Tipos de evento considerados rega — espelha bob_rules._WATERING_TYPES
 _WATERING_TYPES: frozenset[str] = frozenset({"rega", "nutrients", "watering", "feeding"})
@@ -63,8 +64,8 @@ def format_anomaly_message(anomaly_type: str, details: dict | None = None) -> st
 
 
 def _to_date(d: date | datetime) -> date:
-    """Normaliza datetime → date; date passa sem alteração."""
-    return d.date() if isinstance(d, datetime) else d  # type: ignore[return-value]
+    """Dia de Brasília do registro; date passa sem alteração."""
+    return brazil_date(d) if isinstance(d, datetime) else d  # type: ignore[return-value]
 
 
 async def _anomaly_already_active(
@@ -126,7 +127,7 @@ async def check_and_save_anomaly(
     BobAnomaly adicionada à sessão (ainda não commitada), ou None se nenhuma
     anomalia foi detectada ou se já existe uma ativa do mesmo tipo.
     """
-    today = date.today()
+    today = brazil_today()
     plant_id = plant.id
 
     # ── 1. Rega impossível (solo) ─────────────────────────────────────────────

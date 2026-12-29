@@ -18,6 +18,7 @@ from app.rag import content_policy
 from app.rag.prompts import build_customer_context, build_grow_context, build_plant_context, build_system_prompt
 from app.rag.retriever import retrieve_chunks
 from app.services import ai_provider, ai_usage, chat_sources
+from app.services.brazil_time import brazil_today
 from app.services.strain_catalog import catalog_for_prompt, wants_strain_catalog
 
 logger = logging.getLogger(__name__)
@@ -461,7 +462,6 @@ def _step_to_tip(step) -> dict:
 async def generate_plant_tip(db, *, plant: Plant, events: list) -> dict | None:
     """Dica da planta a partir do motor unificado. Cache 4h por (planta, action)."""
     import time as _time
-    from datetime import date as _date
 
     from app.services.bob_env import load_latest_env
     from app.services.bob_rules import compute_bob_steps
@@ -471,7 +471,7 @@ async def generate_plant_tip(db, *, plant: Plant, events: list) -> dict | None:
     steps = await compute_bob_steps(
         plant,
         list(events),
-        _date.today(),
+        brazil_today(),
         latest_temp=latest_temp,
         latest_humidity=latest_humidity,
         flower_proposed=await flower_proposed(db, plant),
@@ -517,9 +517,7 @@ def invalidate_plant_tip_cache(plant_id) -> None:
 
 def _build_photo_analysis_prompt(plant: Plant, event, grow: Grow | None = None) -> str:
     """Constrói o prompt de análise multimodal com contexto completo da planta e grow."""
-    from datetime import date as _date
-
-    today = _date.today()
+    today = brazil_today()
 
     # ── Contexto da planta ───────────────────────────────────────────────────
     genetics_str = f" ({plant.genetics})" if plant.genetics else ""

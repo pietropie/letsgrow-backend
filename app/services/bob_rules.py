@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal
 
+from app.services.brazil_time import brazil_date
+
 if TYPE_CHECKING:
     from app.models.event import GrowEvent
     from app.models.plant import Plant
@@ -86,8 +88,8 @@ def classify_substrate(raw: str | None) -> SubstrateKind:
 
 
 def _as_date(d: date | datetime) -> date:
-    """Normaliza datetime para date; date passa sem alteracao."""
-    return d.date() if isinstance(d, datetime) else d  # type: ignore[return-value]
+    """Dia de Brasilia do registro, o mesmo fuso do `today` que as regras recebem; date passa sem alteracao."""
+    return brazil_date(d) if isinstance(d, datetime) else d  # type: ignore[return-value]
 
 
 def _compute_avg_interval(watering_evs: list[GrowEvent]) -> float | None:
@@ -230,7 +232,7 @@ async def compute_bob_steps(
     ----------
     plant  : instancia Plant ja carregada do banco (sem lazy-load necessario)
     events : ate 15 ultimos GrowEvent da planta, ordenados por data DESC
-    today  : data de referencia (normalmente date.today())
+    today  : dia de Brasilia (brazil_today()), o mesmo fuso usado nos registros
     latest_temp / latest_humidity : leitura ao vivo de sensor, se houver
     env_evidence : evidencia (por "temperature"/"humidity") de latest_temp/latest_humidity
     flower_proposed : o Bobby ja esta perguntando se a planta entrou em floracao (cala o "avalie o flip")

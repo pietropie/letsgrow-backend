@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +12,7 @@ from app.models.plant import Plant
 from app.models.sensor import SensorDevice, SensorReading
 from app.services.bob_env import load_latest_env
 from app.services.bob_rules import BobStep, compute_bob_steps  # noqa: F401  (BobStep re-exportado para conveniencia)
+from app.services.brazil_time import brazil_date, brazil_local, brazil_today
 from app.services.phase_proposals import flower_proposed
 
 # Modelos Bob — carregados sob demanda (tabelas podem ainda nao existir no banco)
@@ -58,7 +59,7 @@ _TRAINING_SUBTYPE_LABELS: dict[str, str] = {
 def _format_event_line(ev: "GrowEvent") -> str:
     """Formata uma linha de evento com todos os campos disponíveis para o Bob."""
     chat_sources.note_event(ev)  # registro injetado no prompt: vira fonte da resposta
-    ev_line = f"    - {ev.event_date.strftime('%d/%m')} [{ev.event_type}]"
+    ev_line = f"    - {brazil_local(ev.event_date):%d/%m} [{ev.event_type}]"
     parts: list[str] = []
 
     # Subtipo de nutrição ou treinamento
@@ -319,7 +320,7 @@ async def build_customer_context(
     def follows(plant_id) -> bool:
         return follow_up_plant_ids is None or plant_id in follow_up_plant_ids
 
-    today = date.today()
+    today = brazil_today()
     lines: list[str] = []
 
     # -- Grows ----------------------------------------------------------------
@@ -368,8 +369,8 @@ async def build_customer_context(
                 for rec in pending:
                     lines.append(
                         f"  - {rec.action} para {rec.plant_name}"
-                        f" recomendado em {rec.recommended_at.strftime('%d/%m')}"
-                        f" (prazo: {rec.deadline.strftime('%d/%m %H:%M')})"
+                        f" recomendado em {brazil_local(rec.recommended_at):%d/%m}"
+                        f" (prazo: {brazil_local(rec.deadline):%d/%m %H:%M})"
                     )
                 lines.append("→ Depois de responder a pergunta, pergunte em uma frase se foi feito (sem condicionar a ajuda).")
                 lines.append("")
@@ -396,7 +397,7 @@ async def build_customer_context(
                 for anom in anomalies:
                     lines.append(
                         f"  - [{anom.anomaly_type}]"
-                        f" (detectado: {anom.detected_at.strftime('%d/%m')})"
+                        f" (detectado: {brazil_local(anom.detected_at):%d/%m})"
                     )
                 lines.append("")
         except Exception:
@@ -452,21 +453,14 @@ async def build_customer_context(
                 ev for ev in events if ev.event_type in _WATERING_TYPES
             ]
             if watering_evs:
-                last_date = watering_evs[0].event_date
-                # Normaliza para date (suporta datetime com e sem timezone)
-                if isinstance(last_date, datetime):
-                    last_date = last_date.date()
+                last_date = brazil_date(watering_evs[0].event_date)
                 days_since = (today - last_date).days
 
                 if len(watering_evs) >= 2:
                     intervals: list[int] = []
                     for i in range(len(watering_evs) - 1):
-                        d0 = watering_evs[i].event_date
-                        d1 = watering_evs[i + 1].event_date
-                        if isinstance(d0, datetime):
-                            d0 = d0.date()
-                        if isinstance(d1, datetime):
-                            d1 = d1.date()
+                        d0 = brazil_date(watering_evs[i].event_date)
+                        d1 = brazil_date(watering_evs[i + 1].event_date)
                         diff = (d0 - d1).days
                         if diff > 0:
                             intervals.append(diff)
@@ -489,10 +483,7 @@ async def build_customer_context(
             for ev in events:
                 if ev.event_type in _TRAINING_TYPES and ev.event_type not in trainings_done_map:
                     label = _TRAINING_LABELS.get(ev.event_type, ev.event_type)
-                    ev_date = ev.event_date
-                    if isinstance(ev_date, datetime):
-                        ev_date = ev_date.date()
-                    trainings_done_map[ev.event_type] = f"{label} ({ev_date.strftime('%d/%m')})"
+                    trainings_done_map[ev.event_type] = f"{label} ({brazil_local(ev.event_date):%d/%m})"
             if trainings_done_map:
                 lines.append(f"    Treinamentos realizados: {', '.join(trainings_done_map.values())}")
             else:
@@ -533,7 +524,7 @@ async def _environment_record_lines(db: AsyncSession, grow: Grow, limit: int = 5
     """Potencia do exaustor registrada e ultimos registros manuais do ambiente (sem planta)."""
     lines: list[str] = []
     if grow.exhaust_power_pct is not None:
-        when = f" em {grow.exhaust_power_updated_at:%d/%m/%Y}" if grow.exhaust_power_updated_at else ""
+        when = f" em {brazil_local(grow.exhaust_power_updated_at):%d/%m/%Y}" if grow.exhaust_power_updated_at else ""
         lines.append(
             f"Exaustor: potencia registrada {grow.exhaust_power_pct}%{when} "
             "(ajuste informado pelo usuario; o app nao controla o exaustor)"
@@ -557,7 +548,7 @@ async def _environment_record_lines(db: AsyncSession, grow: Grow, limit: int = 5
                 parts.append(f"{r.humidity_rh:g}% UR")
             if r.notes:
                 parts.append(r.notes)
-            lines.append(f"  - {r.observed_at:%d/%m %H:%M}: {' | '.join(parts)}")
+            lines.append(f"  - {brazil_local(r.observed_at):%d/%m %H:%M}: {' | '.join(parts)}")
     return lines
 
 
@@ -569,7 +560,7 @@ async def build_grow_context(db: AsyncSession, grow: Grow) -> str:
         f"Grow: {grow.name} ({grow.grow_type})",
         f"Status: {grow.status}",
         f"Inicio: {grow.start_date}",
-        f"Dias corridos: {(date.today() - grow.start_date).days}",
+        f"Dias corridos: {(brazil_today() - grow.start_date).days}",
     ]
 
     if grow.tent_width_cm:
@@ -589,9 +580,9 @@ async def build_grow_context(db: AsyncSession, grow: Grow) -> str:
     for plant in plants:
         phase_days = ""
         if plant.flip_date and plant.current_phase == "flower":
-            phase_days = f" ({(date.today() - plant.flip_date).days} dias de floracao)"
+            phase_days = f" ({(brazil_today() - plant.flip_date).days} dias de floracao)"
         elif plant.germination_date:
-            phase_days = f" ({(date.today() - plant.germination_date).days} dias desde germinacao)"
+            phase_days = f" ({(brazil_today() - plant.germination_date).days} dias desde germinacao)"
 
         pot_info = f" | Vaso: {plant.pot_label}" if plant.pot_label else ""
         lines.append(
@@ -613,7 +604,7 @@ async def build_grow_context(db: AsyncSession, grow: Grow) -> str:
 
 async def build_plant_context(db: AsyncSession, plant: Plant, grow: Grow | None = None) -> str:
     """Contexto detalhado de uma planta especifica para o Bob."""
-    today = date.today()
+    today = brazil_today()
     lines = []
 
     genetics_str = f" ({plant.genetics})" if plant.genetics else ""

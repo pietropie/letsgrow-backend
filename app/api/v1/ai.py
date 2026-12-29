@@ -20,7 +20,7 @@ import logging
 import mimetypes
 import unicodedata
 import uuid
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -43,6 +43,7 @@ from app.services.auth import get_current_user
 from app.services.bob_accountability import upsert_actionable_recommendations
 from app.services.bob_env import load_latest_env
 from app.services.bob_rules import compute_bob_steps
+from app.services.brazil_time import brazil_today
 from app.services.credits import capture, release
 from app.services.guard import guard_user_message
 from app.services.phase_proposals import flower_proposed
@@ -221,7 +222,7 @@ async def _recommendation(db: AsyncSession, user: User, plant: Plant | None) -> 
             )
         ).scalars().all()
         latest_temp, latest_humidity = await load_latest_env(db, plant.id)
-        steps = await compute_bob_steps(plant, events, date.today(), latest_temp=latest_temp, latest_humidity=latest_humidity,
+        steps = await compute_bob_steps(plant, events, brazil_today(), latest_temp=latest_temp, latest_humidity=latest_humidity,
                                         flower_proposed=await flower_proposed(db, plant))
         async with db.begin_nested():
             rec = await upsert_actionable_recommendations(db, user.id, plant, steps)

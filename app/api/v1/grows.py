@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select, update
@@ -24,6 +24,7 @@ from app.schemas.grow import (
 )
 from app.services.auth import get_current_user
 from app.services import bobby_changes
+from app.services.brazil_time import brazil_today
 from app.services.grow_env import latest_grow_env
 from app.services.home_suggestions import grow_next_action, load_plant_context
 from app.services.photoperiod import apply_photoperiod
@@ -31,7 +32,6 @@ from app.services.relays import normalize_fans, sync_grow_relays
 from app.services.subscription import check_grow_limit, check_plant_limit
 
 router = APIRouter()
-_BRAZIL_TZ = timezone(timedelta(hours=-3))
 
 
 async def _get_grow_or_404(grow_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession) -> Grow:
@@ -60,7 +60,7 @@ async def list_grows(
         select(Grow).where(Grow.user_id == current_user.id).order_by(Grow.created_at.desc())
     )
     grows = result.scalars().all()
-    today = datetime.now(_BRAZIL_TZ).date()
+    today = brazil_today()
 
     summaries = []
     for grow in grows:
@@ -94,7 +94,7 @@ async def list_grows(
                 location_label=grow.location_label,
                 pot_count=pot_count,
                 active_plant_count=active_count,
-                days_running=(date.today() - grow.start_date).days,
+                days_running=(today - grow.start_date).days,
                 env=env,
                 tent_width_cm=grow.tent_width_cm,
                 tent_depth_cm=grow.tent_depth_cm,
