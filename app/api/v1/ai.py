@@ -45,6 +45,7 @@ from app.services.bob_env import load_latest_env
 from app.services.bob_rules import compute_bob_steps
 from app.services.credits import capture, release
 from app.services.guard import guard_user_message
+from app.services.phase_proposals import flower_proposed
 from app.services.rag import prepare_chat, record_cancelled_stream, run_chat, stream_chat
 from app.services.ai_usage import UsageMeter
 from app.services import chat_attachments, chat_sources, storage
@@ -220,7 +221,8 @@ async def _recommendation(db: AsyncSession, user: User, plant: Plant | None) -> 
             )
         ).scalars().all()
         latest_temp, latest_humidity = await load_latest_env(db, plant.id)
-        steps = await compute_bob_steps(plant, events, date.today(), latest_temp=latest_temp, latest_humidity=latest_humidity)
+        steps = await compute_bob_steps(plant, events, date.today(), latest_temp=latest_temp, latest_humidity=latest_humidity,
+                                        flower_proposed=await flower_proposed(db, plant))
         async with db.begin_nested():
             rec = await upsert_actionable_recommendations(db, user.id, plant, steps)
             if rec is not None:

@@ -12,6 +12,7 @@ from app.models.plant import Plant
 from app.models.sensor import SensorDevice, SensorReading
 from app.services.bob_env import load_latest_env
 from app.services.bob_rules import BobStep, compute_bob_steps  # noqa: F401  (BobStep re-exportado para conveniencia)
+from app.services.phase_proposals import flower_proposed
 
 # Modelos Bob — carregados sob demanda (tabelas podem ainda nao existir no banco)
 try:
@@ -354,6 +355,7 @@ async def build_customer_context(
                 select(BobRecommendation)
                 .where(
                     BobRecommendation.user_id == user_id,
+                    BobRecommendation.kind == "task",
                     BobRecommendation.followed_up == False,  # noqa: E712
                     BobRecommendation.deadline > datetime.now(timezone.utc),
                 )
@@ -512,6 +514,7 @@ async def build_customer_context(
                 today,
                 latest_temp=latest_temp,
                 latest_humidity=latest_humidity,
+                flower_proposed=await flower_proposed(db, plant),
             )
             if bob_steps:
                 lines.append("    Acoes sugeridas:")

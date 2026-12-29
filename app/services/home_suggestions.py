@@ -25,6 +25,7 @@ from app.services.bob_env import measurement_evidence
 from app.services.bob_rules import BobStep, _plant_evidence, compute_bob_steps, event_evidence
 from app.services.chat_sources import EVENT_LABELS, _number
 from app.services.grow_env import latest_grow_measurements
+from app.services.phase_proposals import flower_proposed
 
 MAX_SUGGESTIONS = 3
 READING_MAX_AGE = timedelta(hours=24)
@@ -91,6 +92,7 @@ async def load_plant_context(db: AsyncSession, plant: Plant, today: date) -> Pla
     steps = await compute_bob_steps(
         plant, events, today,
         latest_temp=latest_temp, latest_humidity=latest_humidity, env_evidence=env_evidence,
+        flower_proposed=await flower_proposed(db, plant),
     )
     start, start_evidence = _phase_start(plant, events)
     day = max(0, (today - start).days) + 1 if start is not None else None  # o primeiro dia é o dia 1

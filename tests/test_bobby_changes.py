@@ -324,7 +324,13 @@ class AsyncSessionTests(unittest.TestCase):
                     "germination_date": brazil_today().isoformat()})
                 self.assertEqual(created.status_code, 201, created.text)
                 url = f"/plants/{created.json()['id']}"
-                self.assertEqual((await api.get(url)).json()["last_bobby_change"]["new_label"], "75 dias")
+                detail = (await api.get(url)).json()
+                self.assertEqual(detail["last_bobby_change"]["new_label"], "75 dias")
+                confirm = f"{url}/phase-proposal/{detail['phase_proposal']['id']}/confirm"
+                for _ in range(2):
+                    confirmed = await api.post(confirm)
+                    self.assertEqual(confirmed.status_code, 200, confirmed.text)
+                    self.assertEqual((confirmed.json()["current_phase"], len(confirmed.json()["events"])), ("germination", 1))
                 real = bobby_changes._refresh_grow
 
                 async def broken(db, *args):
@@ -337,7 +343,7 @@ class AsyncSessionTests(unittest.TestCase):
                     ):
                         self.assertIn(response.status_code, (200, 201), response.text)
                 body = (await api.get(url)).json()
-                self.assertEqual((body["pot_label"], body["current_phase"], len(body["events"])), ("Vaso 1", "veg", 1))
+                self.assertEqual((body["pot_label"], body["current_phase"], len(body["events"])), ("Vaso 1", "veg", 2))
             await engine.dispose()
 
         run(scenario())

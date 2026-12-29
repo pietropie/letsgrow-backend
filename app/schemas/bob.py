@@ -3,7 +3,8 @@ Schemas Pydantic para o endpoint /plants/bob-alerts.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from datetime import date as DateType
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -47,6 +48,26 @@ class BobbyChangeOut(BaseModel):
     created_at: datetime
     undone_at: datetime | None
     can_undo: bool
+
+
+class PhaseProposalOut(BaseModel):
+    """Mudança de fase que o Bobby percebeu; só vale se a pessoa confirmar."""
+    id: uuid.UUID
+    from_phase: str
+    to_phase: Literal["germination", "seedling", "veg", "flower"]
+    title: str
+    reason: str
+    suggested_date: date
+    min_date: date | None           # germinação; nula quando não informada
+    style: Literal["statement", "question"]
+
+
+class PhaseProposalConfirm(BaseModel):
+    date: DateType | None = None    # nula = a data sugerida
+
+
+class PhaseProposalDismissed(BaseModel):
+    snoozed_until: datetime | None  # nula = não pergunta mais
 
 
 class BobAlertsResponse(BaseModel):

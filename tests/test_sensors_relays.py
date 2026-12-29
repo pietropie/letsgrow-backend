@@ -21,7 +21,7 @@ from app.api.v1 import grows, iot, sensors
 from app.config import settings
 from app.database import get_db
 from app.models.base import Base
-from app.models.bob import BobChange
+from app.models.bob import BobChange, BobRecommendation
 from app.models.environment_reading import EnvironmentReading
 from app.models.event import GrowEvent
 from app.models.grow import Grow, GrowIdealRange
@@ -36,7 +36,7 @@ from app.models.user import User
 from app.services import ideal_ranges, mqtt_broker, relays, sensor_catalog
 from app.services.auth import get_current_user
 
-TABLES = [User.__table__, BobChange.__table__, Strain.__table__, Grow.__table__, Pot.__table__, Plant.__table__, SensorDevice.__table__,
+TABLES = [User.__table__, BobChange.__table__, BobRecommendation.__table__, Strain.__table__, Grow.__table__, Pot.__table__, Plant.__table__, SensorDevice.__table__,
           SensorReading.__table__, HubClaimCode.__table__, HubRelay.__table__, RelayCommand.__table__,
           RelayEvent.__table__, SensorModel.__table__, GrowIdealRange.__table__, EnvironmentReading.__table__,
           NotificationPreference.__table__, GrowEvent.__table__]

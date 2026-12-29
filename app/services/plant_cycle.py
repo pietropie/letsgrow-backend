@@ -49,7 +49,7 @@ def cycle_end_date(plant: Plant, last_record: datetime | None, today: date) -> d
     return brazil_date(last_record) if last_record is not None else None
 
 
-def _plant_type(plant: Plant, strain: StrainFacts | None) -> tuple[str | None, bool]:
+def plant_type(plant: Plant, strain: StrainFacts | None) -> tuple[str | None, bool]:
     """(auto | photo | None, veio da ficha da strain?)."""
     if plant.strain_type in ("auto", "photo"):
         return plant.strain_type, False
@@ -72,7 +72,7 @@ def cycle_estimate(
     """(duração estimada, de onde veio). `blocked`: evidências que a pessoa desfez."""
     if plant.germination_date is None:
         return None, None
-    kind, from_strain = _plant_type(plant, strain)
+    kind, from_strain = plant_type(plant, strain)
     if kind == "auto":
         if (strain is not None and strain.strain_type == "auto" and strain.cycle_total_days
                 and strain_cycle_key(strain) not in blocked):
@@ -121,7 +121,7 @@ def plant_cycle(
     past = total is not None and day > total
     phase = None
     if plant.current_phase == "unknown" and plant.is_active and not past:
-        kind, _ = _plant_type(plant, strain)
+        kind, _ = plant_type(plant, strain)
         flipped = plant.flip_date is not None and start <= plant.flip_date <= today
         phase = _phase_by_age(day, kind, flipped)
     return PlantCycle(

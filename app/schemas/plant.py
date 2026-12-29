@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from app.schemas.grow import EnvironmentMeasurement
 
-from app.schemas.bob import BobbyChangeOut
+from app.schemas.bob import BobbyChangeOut, PhaseProposalOut
 from app.schemas.event import EventResponse
 
 
@@ -106,6 +106,7 @@ class PlantCycleFields(BaseModel):
     # fase provável pela idade, só com current_phase "unknown"; não é a fase registrada
     phase_estimate: Literal["germination", "seedling", "veg", "flower"] | None = None
     harvest_estimate_date: date | None = None  # início + duração estimada; null quando cycle_total_days é null
+    phase_proposal: PhaseProposalOut | None = None  # pergunta em aberto do Bobby
     last_bobby_change: BobbyChangeOut | None = None  # a estimativa mais recente que o Bobby mudou
 
 

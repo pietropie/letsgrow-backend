@@ -465,6 +465,7 @@ async def generate_plant_tip(db, *, plant: Plant, events: list) -> dict | None:
 
     from app.services.bob_env import load_latest_env
     from app.services.bob_rules import compute_bob_steps
+    from app.services.phase_proposals import flower_proposed
 
     latest_temp, latest_humidity = await load_latest_env(db, plant.id)
     steps = await compute_bob_steps(
@@ -473,6 +474,7 @@ async def generate_plant_tip(db, *, plant: Plant, events: list) -> dict | None:
         _date.today(),
         latest_temp=latest_temp,
         latest_humidity=latest_humidity,
+        flower_proposed=await flower_proposed(db, plant),
     )
     if not steps:
         return None

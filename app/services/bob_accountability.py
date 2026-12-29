@@ -70,6 +70,7 @@ async def upsert_actionable_recommendations(
             BobRecommendation.user_id == user_id,
             BobRecommendation.plant_id == plant.id,
             BobRecommendation.followed_up == False,  # noqa: E712
+            BobRecommendation.kind == "task",
             BobRecommendation.deadline > now,
         )
     )
@@ -124,6 +125,7 @@ async def fulfill_matching_recommendations(
             BobRecommendation.user_id == user_id,
             BobRecommendation.plant_id == plant_id,
             BobRecommendation.followed_up == False,  # noqa: E712
+            BobRecommendation.kind == "task",
             BobRecommendation.action.in_(actions),
         )
     )

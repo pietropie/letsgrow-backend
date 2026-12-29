@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import JSON, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -10,7 +10,13 @@ from app.models.base import Base, TimestampMixin
 
 
 class BobRecommendation(Base):
+    """Tarefa sugerida (kind='task') ou proposta de fase (kind='phase', services/phase_proposals.py)."""
     __tablename__ = "bob_recommendations"
+    __table_args__ = (Index(
+        "uq_bob_recommendations_open_phase", "plant_id", unique=True,
+        postgresql_where=text("kind = 'phase' AND followed_up = false"),
+        sqlite_where=text("kind = 'phase' AND followed_up = 0"),
+    ),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -30,6 +36,12 @@ class BobRecommendation(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
+    kind: Mapped[str] = mapped_column(String(10), default="task", server_default="task", nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dismiss_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # confirmed | declined | superseded | closed; null = aberta
+    outcome: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
 
 class BobAnomaly(Base):

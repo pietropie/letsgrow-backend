@@ -23,6 +23,7 @@ from app.schemas.grow import (
     GrowUpdate,
 )
 from app.services.auth import get_current_user
+from app.services import bobby_changes
 from app.services.grow_env import latest_grow_env
 from app.services.home_suggestions import grow_next_action, load_plant_context
 from app.services.photoperiod import apply_photoperiod
@@ -212,6 +213,8 @@ async def update_grow(
     if schedule_changed or {"fans", "light_type", "exhaust_type"} & changes.keys():
         await sync_grow_relays(db, grow, schedule_changed=schedule_changed)
     await db.commit()
+    if schedule_changed or "grow_type" in changes:
+        await bobby_changes.refresh_grow(db, grow.id)
     await db.refresh(grow)
     return _grow_response(grow, await latest_grow_env(db, grow.id))
 

@@ -28,6 +28,7 @@ from app.services import ai_provider, ai_usage
 from app.services.bob_accountability import upsert_actionable_recommendations
 from app.services.bob_env import load_latest_env
 from app.services.bob_rules import BobStep, compute_bob_steps
+from app.services.phase_proposals import flower_proposed
 from app.services.redis_client import _get_redis
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,7 @@ async def _load_plant_steps(db: AsyncSession, plant: Plant, today: date) -> list
         today,
         latest_temp=latest_temp,
         latest_humidity=latest_humidity,
+        flower_proposed=await flower_proposed(db, plant),
     )
 
 

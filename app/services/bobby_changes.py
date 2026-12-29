@@ -22,6 +22,7 @@ from app.models.bob import BobChange
 from app.models.grow import Grow
 from app.models.plant import Plant
 from app.services import ideal_ranges as ranges
+from app.services import phase_proposals as proposals
 from app.services.brazil_time import brazil_today
 from app.services.plant_cycle import (
     AUTO_CYCLE_DAYS, DEFAULT_FLOWERING_DAYS, PlantCycle, cycle_estimate, cycle_end_date, plant_cycle, strain_cycle_key,
@@ -100,6 +101,9 @@ async def plant_cycle_view(
     """(ciclo da planta com o que foi desfeito, última mudança do Bobby)."""
     history = await plant_history(db, plant.id)
     cycle = plant_cycle(plant, strain, cycle_end_date(plant, last_record, today), today, blocked_keys(history))
+    if cycle.phase_estimate:
+        refused = (await proposals.refused_phases(db, [plant.id])).get(plant.id)
+        cycle = replace(cycle, phase_estimate=proposals.capped(cycle.phase_estimate, refused))
     changes = visible(history)
     return cycle, changes[0] if changes else None
 
@@ -113,11 +117,13 @@ class GrowTargets:
     mix: list[dict] = field(default_factory=list)
 
 
-def _target_phase(plant: Plant, strain: StrainFacts | None, today: date) -> tuple[str | None, bool]:
+def _target_phase(
+    plant: Plant, strain: StrainFacts | None, refused: str | None, today: date,
+) -> tuple[str | None, bool]:
     """(fase que conta para as metas, é estimada?)."""
     if plant.current_phase and plant.current_phase != "unknown":
         return plant.current_phase, False
-    phase = plant_cycle(plant, strain, today, today).phase_estimate
+    phase = proposals.capped(plant_cycle(plant, strain, today, today).phase_estimate, refused)
     # Metas de floração são mais secas: só com o flip ou a fase registrados, nunca pela idade.
     if phase == "flower" and not (plant.strain_type == "photo" and plant.flip_date):
         phase = "veg"
@@ -128,10 +134,12 @@ async def _computed_targets(db: AsyncSession, grow_id: uuid.UUID, today: date) -
     plants = (await db.execute(
         select(Plant).where(Plant.grow_id == grow_id, Plant.is_active.is_(True)).order_by(Plant.created_at)
     )).scalars().all()
-    facts = await strain_facts(db, [p.strain_name for p in plants if p.current_phase == "unknown"])
+    unknown = [p for p in plants if p.current_phase == "unknown"]
+    facts = await strain_facts(db, [p.strain_name for p in unknown])
+    refused = await proposals.refused_phases(db, [p.id for p in unknown])
     counted: list[tuple[Plant, str, bool]] = []
     for plant in plants:
-        phase, estimated = _target_phase(plant, facts.get(strain_key(plant.strain_name)), today)
+        phase, estimated = _target_phase(plant, facts.get(strain_key(plant.strain_name)), refused.get(plant.id), today)
         if phase:
             counted.append((plant, phase, estimated))
     phase, basis = ranges.grow_phase([p for _, p, _ in counted] or ["unknown"] * bool(plants))
@@ -186,12 +194,18 @@ def _cycle_reason(plant: Plant, strain: StrainFacts | None, basis: str | None) -
     return "Faltam dados da planta para estimar o ciclo."
 
 
-async def _refresh_plant(db: AsyncSession, plant: Plant) -> None:
-    if not plant.is_active or plant.germination_date is None or plant.harvest_date is not None:
-        return
+async def _refresh_plant(db: AsyncSession, plant: Plant, grow: Grow, today: date) -> None:
     strain = (await strain_facts(db, [plant.strain_name])).get(strain_key(plant.strain_name))
     history = await plant_history(db, plant.id)
     total, basis = cycle_estimate(plant, strain, blocked_keys(history))
+    await proposals.sync(db, plant, grow, strain, total, today)
+    if plant.is_active and plant.germination_date is not None and plant.harvest_date is None:
+        _log_cycle(db, plant, strain, history, total, basis)
+
+
+def _log_cycle(
+    db: AsyncSession, plant: Plant, strain: StrainFacts | None, history: list[BobChange], total: int | None, basis: str | None,
+) -> None:
     newest = _newest(history, CYCLE_FIELD)
     if newest is not None and _recorded(newest) == total:
         return
@@ -246,17 +260,26 @@ async def refresh(db: AsyncSession, plant_ids: Iterable[uuid.UUID], grow_ids: It
             # Trava em ordem fixa: dois pedidos ao mesmo tempo não gravam a mesma mudança duas vezes.
             plants = (await db.execute(
                 select(Plant).where(Plant.id.in_(set(plant_ids))).order_by(Plant.id).with_for_update()
+                .execution_options(populate_existing=True)
             )).scalars().all()
-            for plant in plants:
-                await _refresh_plant(db, plant)
             grows = {p.grow_id for p in plants} | set(grow_ids)
-            await db.execute(select(Grow.id).where(Grow.id.in_(grows)).order_by(Grow.id).with_for_update())
+            by_id = {g.id: g for g in (await db.execute(
+                select(Grow).where(Grow.id.in_(grows)).order_by(Grow.id).with_for_update()
+            )).scalars().all()}
             today = brazil_today()
+            for plant in plants:
+                await _refresh_plant(db, plant, by_id[plant.grow_id], today)
             for grow_id in sorted(grows):
                 await _refresh_grow(db, grow_id, today)
         await db.commit()
     except Exception as exc:
         logger.warning("Bobby: não registrou as mudanças de estimativa: %s", exc)
+
+
+async def refresh_grow(db: AsyncSession, grow_id: uuid.UUID) -> None:
+    """A luz ou o tipo do ambiente mudou: vale para todas as plantas dele."""
+    ids = (await db.execute(select(Plant.id).where(Plant.grow_id == grow_id, Plant.is_active.is_(True)))).scalars().all()
+    await refresh(db, ids, [grow_id])
 
 
 async def refresh_all(db: AsyncSession) -> int:

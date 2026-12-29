@@ -12,8 +12,8 @@ from sqlalchemy.orm import selectinload
 from app.database import get_db
 from app.services.storage import BUCKET_EVENTS, presign_download, strain_image_url_for_response
 from app.services.strain_images import StrainFacts, strain_facts, strain_key
-from app.schemas.bob import BobbyChangeOut
-from app.services import bobby_changes
+from app.schemas.bob import BobbyChangeOut, PhaseProposalConfirm, PhaseProposalDismissed, PhaseProposalOut
+from app.services import bobby_changes, phase_proposals
 from app.services.brazil_time import brazil_today
 from app.services.plant_cycle import cycle_end_date
 from app.services.home_suggestions import last_event, load_plant_context, next_action
@@ -179,6 +179,7 @@ async def _compute_plant_summary(db: AsyncSession, plant: Plant) -> PlantSummary
         cycle_end=cycle_end if cycle_start else None,
         cycle_days=cycle_days,
         **asdict(cycle),
+        phase_proposal=await phase_proposals.open_proposal(db, plant, today),
         last_bobby_change=change,
     )
 
@@ -397,8 +398,10 @@ async def get_plant(
     today = brazil_today()
     cycle, change = await bobby_changes.plant_cycle_view(
         db, plant, await _plant_strain(db, plant), plant.events[0].event_date if plant.events else None, today)
+    proposal = await phase_proposals.open_proposal(db, plant, today)
     return response.model_copy(update={
         **asdict(cycle),
+        "phase_proposal": PhaseProposalOut(**proposal) if proposal else None,
         "last_bobby_change": BobbyChangeOut(**change) if change else None,
         "events": [_private_event_response(event, current_user.id) for event in plant.events],
     })
@@ -551,6 +554,46 @@ async def create_event(
     await _run_bob_event_hooks(db, plant, event, current_user.id)
 
     return event
+
+
+# ---------------------------------------------------------------------------
+# POST /plants/{plant_id}/phase-proposal/{proposal_id}/confirm | dismiss
+# ---------------------------------------------------------------------------
+
+@router.post("/{plant_id}/phase-proposal/{proposal_id}/confirm", response_model=PlantDetailResponse)
+async def confirm_phase_proposal(
+    plant_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    body: PhaseProposalConfirm | None = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """A pessoa confirma a fase que o Bobby percebeu: entra no diário, como um registro manual."""
+    try:
+        plant, event = await phase_proposals.confirm(
+            db, plant_id, proposal_id, current_user.id, body.date if body else None)
+    except phase_proposals.ProposalError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    if event is not None:
+        await bobby_changes.refresh(db, [plant_id])
+        await _run_bob_event_hooks(db, plant, event, current_user.id)
+    return await get_plant(plant_id, current_user, db)
+
+
+@router.post("/{plant_id}/phase-proposal/{proposal_id}/dismiss", response_model=PhaseProposalDismissed)
+async def dismiss_phase_proposal(
+    plant_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """"Ainda não": o Bobby volta a perguntar depois, e para na terceira recusa."""
+    try:
+        until = await phase_proposals.dismiss(db, plant_id, proposal_id, current_user.id)
+    except phase_proposals.ProposalError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    await bobby_changes.refresh(db, [plant_id])
+    return PhaseProposalDismissed(snoozed_until=until)
 
 
 # ---------------------------------------------------------------------------

@@ -244,6 +244,7 @@ async def fulfill_bob_recommendation(
         select(BobRecommendation).where(
             BobRecommendation.id == rec_id,
             BobRecommendation.user_id == current_user.id,
+            BobRecommendation.kind == "task",  # proposta de fase tem rota própria
         )
     )
     rec = result.scalar_one_or_none()

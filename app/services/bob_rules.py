@@ -222,6 +222,7 @@ async def compute_bob_steps(
     latest_temp: float | None = None,
     latest_humidity: float | None = None,
     env_evidence: dict[str, dict] | None = None,
+    flower_proposed: bool = False,
 ) -> list[BobStep]:
     """Motor unificado de regras do Bob 2.0.
 
@@ -232,6 +233,7 @@ async def compute_bob_steps(
     today  : data de referencia (normalmente date.today())
     latest_temp / latest_humidity : leitura ao vivo de sensor, se houver
     env_evidence : evidencia (por "temperature"/"humidity") de latest_temp/latest_humidity
+    flower_proposed : o Bobby ja esta perguntando se a planta entrou em floracao (cala o "avalie o flip")
 
     Retorno
     -------
@@ -385,7 +387,7 @@ async def compute_bob_steps(
                 ),
             ))
 
-        if strain_type != "auto" and germ_days >= 45 and "flip" not in trainings_done:
+        if strain_type != "auto" and germ_days >= 45 and "flip" not in trainings_done and not flower_proposed:
             steps.append(BobStep(
                 tier="attention",
                 action="flip",
