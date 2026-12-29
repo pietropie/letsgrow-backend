@@ -208,6 +208,7 @@ async def create_diary_entries(
     event_fields = body.model_dump(exclude={"plant_ids", "grow_id"})
     event_fields["event_metadata"] = event_fields.pop("metadata", None)
     created_events: list[GrowEvent] = []
+    before = {p.id: bobby_changes.plant_facts(p) for p in owned_plants.values()}
     for plant_id in plant_ids:
         ev = GrowEvent(plant_id=plant_id, **event_fields)
         db.add(ev)
@@ -216,7 +217,7 @@ async def create_diary_entries(
         apply_phase_event(owned_plants[plant_id], body.event_type, body.event_date)
 
     await db.commit()
-    await bobby_changes.refresh(db, plant_ids)
+    await bobby_changes.refresh(db, plant_ids, before=before)
     for ev in created_events:
         await db.refresh(ev)
 

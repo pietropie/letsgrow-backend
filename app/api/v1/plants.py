@@ -420,7 +420,7 @@ async def update_plant(
 ):
     """Atualiza campos da planta. Apenas campos enviados são alterados."""
     plant = await _get_plant_or_404(plant_id, current_user.id, db)
-    old_grow_id = plant.grow_id
+    old_grow_id, before = plant.grow_id, bobby_changes.plant_facts(plant)
     updates = body.model_dump(exclude_unset=True)
     if not (updates.get("display_name", plant.display_name) or updates.get("strain_name", plant.strain_name)):
         raise HTTPException(status_code=422, detail="Informe um nome para identificar a planta")
@@ -461,7 +461,7 @@ async def update_plant(
         # Mudanca manual de estado desfaz o vinculo com o arquivamento do ambiente.
         plant.archived_with_grow_id = None
     await db.commit()
-    await bobby_changes.refresh(db, [plant.id], [old_grow_id])
+    await bobby_changes.refresh(db, [plant.id], [old_grow_id], {plant.id: before})
     await db.refresh(plant)
     return plant
 
@@ -545,10 +545,11 @@ async def create_event(
     db.add(event)
 
     # Registros FASE (germinação, muda, vega, flip, colheita) atualizam a fase da planta
+    before = bobby_changes.plant_facts(plant)
     apply_phase_event(plant, body.event_type, body.event_date)
 
     await db.commit()
-    await bobby_changes.refresh(db, [plant_id])
+    await bobby_changes.refresh(db, [plant_id], before={plant_id: before})
     await db.refresh(event)
 
     await _run_bob_event_hooks(db, plant, event, current_user.id)
@@ -569,13 +570,14 @@ async def confirm_phase_proposal(
     db: AsyncSession = Depends(get_db),
 ):
     """A pessoa confirma a fase que o Bobby percebeu: entra no diário, como um registro manual."""
+    before = bobby_changes.plant_facts(await _get_plant_or_404(plant_id, current_user.id, db))
     try:
         plant, event = await phase_proposals.confirm(
             db, plant_id, proposal_id, current_user.id, body.date if body else None)
     except phase_proposals.ProposalError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
     if event is not None:
-        await bobby_changes.refresh(db, [plant_id])
+        await bobby_changes.refresh(db, [plant_id], before={plant_id: before})
         await _run_bob_event_hooks(db, plant, event, current_user.id)
     return await get_plant(plant_id, current_user, db)
 
@@ -624,6 +626,7 @@ async def update_event(
     for field, value in update_data.items():
         setattr(event, field, value)
     await db.commit()
+    await bobby_changes.refresh(db, [plant_id])
     await db.refresh(event)
 
     await _run_bob_event_hooks(db, plant, event, current_user.id)
@@ -652,6 +655,7 @@ async def delete_event(
 
     await db.delete(event)
     await db.commit()
+    await bobby_changes.refresh(db, [plant_id])
     return MessageResponse(message="Evento removido")
 
 

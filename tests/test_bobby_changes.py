@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from app.api.v1 import admin_strains, bobby_changes as routes, ideal_ranges, plants
+from app.api.v1 import admin_strains, bobby_changes as routes, diary, grows, ideal_ranges, plants
 from app.database import get_db
 from app.models.base import Base
 from app.models.bob import BobAnomaly, BobChange, BobRecommendation
@@ -94,6 +94,11 @@ class ChangesBase(HomeBase):
     def refresh(self):
         run(bobby_changes.refresh_all(self.db))
 
+    def sheet(self, name):
+        """A variedade já estava na planta e a ficha dela ganhou o número: quem muda é o Bobby."""
+        self.set(strain_name=name)
+        self.refresh()
+
     def undo(self, change_id, status=200):
         response = self.api.post(f"/bobby-changes/{change_id}/undo")
         self.assertEqual(response.status_code, status, response.text)
@@ -103,7 +108,7 @@ class ChangesBase(HomeBase):
 class CycleTests(ChangesBase):
     def test_strain_cycle_replaces_90_with_history_and_harvest_date(self):
         self.strain()
-        self.patch_plant(strain_name="Dream Auto")
+        self.sheet("Dream Auto")
         body = self.summary()
         self.assertEqual((body["cycle_total_days"], body["cycle_basis"]), (75, "strain_cycle"))
         self.assertEqual(body["harvest_estimate_date"], (self.day(2) + timedelta(days=74)).isoformat())
@@ -114,7 +119,7 @@ class CycleTests(ChangesBase):
 
     def test_undo_returns_to_90_and_does_not_come_back_with_the_same_data(self):
         strain = self.strain()
-        self.patch_plant(strain_name="Dream Auto")
+        self.sheet("Dream Auto")
         done = self.undo(self.changes()[0]["id"])
         self.assertIsNotNone(done["undone_at"])
         self.assertFalse(done["can_undo"])
@@ -135,13 +140,14 @@ class CycleTests(ChangesBase):
         self.assertEqual(self.changes(), [])
         self.assertIsNone(self.summary()["last_bobby_change"])
         self.patch_plant(strain_type="photo")
+        self.assertIsNone(self.summary()["last_bobby_change"])
         change = self.changes()[0]
         self.assertEqual((change["old_label"], change["new_label"], change["can_undo"]), ("90 dias", "126 dias", False))
         self.undo(change["id"], 409)
 
     def test_only_the_change_in_effect_can_be_undone(self):
         self.strain()
-        self.patch_plant(strain_name="Dream Auto")
+        self.sheet("Dream Auto")
         first = self.changes()[0]["id"]
         self.patch_plant(strain_type="photo")
         self.assertEqual([c["can_undo"] for c in self.changes()], [False, False])
@@ -165,14 +171,14 @@ class CycleTests(ChangesBase):
         self.strain()
         self.set(expected_harvest_days=60)
         before = {c.key: getattr(self.plant, c.key) for c in Plant.__table__.columns if c.key not in ("updated_at", "strain_name")}
-        self.patch_plant(strain_name="Dream Auto")
+        self.sheet("Dream Auto")
         self.undo(self.changes()[0]["id"])
         self.session.expire_all()
         self.assertEqual(before, {k: getattr(self.plant, k) for k in before})
 
     def test_other_accounts_get_404(self):
         self.strain()
-        self.patch_plant(strain_name="Dream Auto")
+        self.sheet("Dream Auto")
         change = self.changes()[0]["id"]
         self.current = self.other
         self.get(f"/plants/{self.plant.id}/bobby-changes", 404)
@@ -183,6 +189,137 @@ class CycleTests(ChangesBase):
         with patch.object(bobby_changes, "_refresh_plant", side_effect=RuntimeError("x")), self.assertLogs(bobby_changes.logger):
             self.patch_plant(pot_label="Vaso 1")
         self.assertEqual(self.summary()["cycle_total_days"], 90)
+
+
+class InformedTests(ChangesBase):
+    """"Você informou…" só quando foi mesmo o dado editado que mudou a estimativa."""
+
+    def setUp(self):
+        super().setUp()
+        self.set(strain_type="photo", germination_date=self.day(41), current_phase="veg")
+        self.refresh()
+
+    def newest(self, origin, old, new):
+        change = self.changes()[0]
+        self.assertEqual((change["origin"], change["old_value"], change["new_value"]), (origin, old, new), change)
+        self.assertEqual(self.summary()["cycle_total_days"], new)
+        announced = self.summary()["last_bobby_change"]
+        if origin == "person":
+            self.assertFalse(change["can_undo"])
+            self.assertIsNone(announced)
+            self.undo(change["id"], 409)
+        else:
+            self.assertEqual(announced, change)
+        return change["reason"]
+
+    def test_flip_date(self):
+        flip = self.today - timedelta(days=5)
+        self.patch_plant(flip_date=flip.isoformat())
+        self.assertEqual(self.newest("person", 126, 98),
+                         f"Você informou o flip em {flip:%d/%m/%Y}: são mais 63 dias de floração, o padrão.")
+        self.patch_plant(expected_harvest_days=70)
+        self.assertEqual(self.newest("person", 98, 105), f"Você informou os dias de floração: 70. Flip em {flip:%d/%m/%Y} "
+                                                         "mais 70 dias de floração informados na planta.")
+        self.patch_plant(flip_date=None)
+        self.assertEqual(self.newest("person", 105, 126),
+                         "Você retirou a data do flip. Sem flip registrado, vale a estimativa padrão de 126 dias.")
+
+    def test_flip_event_and_diary_for_many_plants(self):
+        flip = self.today - timedelta(days=5)
+        body = {"event_type": "flip", "event_date": f"{flip}T15:00:00Z"}
+        response = self.api.post(f"/plants/{self.plant.id}/events", json=body)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertTrue(self.newest("person", 126, 98).startswith(f"Você informou o flip em {flip:%d/%m/%Y}: são mais 63"))
+
+        self.app.include_router(diary.router, prefix="/diary")
+        bia = self.add_plant("Bia", strain_type="photo", current_phase="veg", germination_date=self.day(41))
+        self.refresh()
+        response = self.api.post("/diary", json={**body, "plant_ids": [str(bia.id), str(self.plant.id)]})
+        self.assertEqual(response.status_code, 201, response.text)
+        change = self.get(f"/plants/{bia.id}/bobby-changes")[0]
+        self.assertEqual((change["origin"], change["new_value"]), ("person", 98))
+        self.assertEqual(len(self.changes()), 1)
+
+    def test_outdoor_uses_the_name_on_the_screen(self):
+        self.grow.grow_type = "outdoor"
+        self.set(flip_date=None)
+        flip = self.today - timedelta(days=5)
+        self.patch_plant(flip_date=flip.isoformat())
+        self.assertTrue(self.newest("person", 126, 98).startswith(f"Você informou o início da floração em {flip:%d/%m/%Y}:"))
+
+    def test_confirming_the_proposal_is_the_person_informing(self):
+        self.grow.photoperiod_light_minutes = 720
+        self.session.commit()
+        self.refresh()
+        proposal = self.get(f"/plants/{self.plant.id}")["phase_proposal"]
+        response = self.api.post(f"/plants/{self.plant.id}/phase-proposal/{proposal['id']}/confirm")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(self.newest("person", 126, 103).startswith(f"Você informou o flip em {self.today:%d/%m/%Y}"))
+
+    def test_type_and_strain(self):
+        self.patch_plant(strain_type="auto")
+        self.assertEqual(self.newest("person", 126, 90), "Você informou o tipo: automática. Automática sem ciclo próprio "
+                                                         "na ficha: estimativa padrão de 90 dias.")
+        self.patch_plant(strain_type="photo")
+        self.assertEqual(self.newest("person", 90, 126),
+                         "Você informou o tipo: fotoperiódica. Sem flip registrado, vale a estimativa padrão de 126 dias.")
+        self.strain()
+        self.patch_plant(strain_type="auto", strain_name="Dream Auto")
+        self.assertEqual(self.newest("person", 126, 75), "Você informou o tipo (automática) e a variedade (Dream Auto). "
+                                                         "A ficha da Dream Auto indica 75 dias do plantio à colheita.")
+
+    def test_a_field_that_does_not_matter_is_not_blamed(self):
+        self.strain()
+        self.set(strain_type="auto", strain_name="Dream Auto")
+        self.refresh()
+        self.assertEqual(self.newest("bobby", 90, 75), "A ficha da Dream Auto indica 75 dias do plantio à colheita.")
+        self.patch_plant(pot_label="Vaso 2", strain_type="photo")
+        self.assertTrue(self.newest("person", 75, 126).startswith("Você informou o tipo: fotoperiódica. "))
+
+    def test_a_sheet_change_seen_during_an_unrelated_edit_stays_with_the_bobby(self):
+        row = self.strain()
+        self.set(strain_type="auto", strain_name="Dream Auto")
+        self.refresh()
+        row.cycle_total_days = 80
+        self.session.commit()
+        self.patch_plant(pot_label="Vaso 2", expected_harvest_days=50)
+        self.assertEqual(self.newest("bobby", 90, 80), "A ficha da Dream Auto indica 80 dias do plantio à colheita.")
+        row.cycle_total_days = None  # o número saiu da ficha
+        self.session.commit()
+        self.refresh()
+        self.assertEqual(self.newest("bobby", 80, 90), "Automática sem ciclo próprio na ficha: estimativa padrão de 90 dias.")
+
+    def test_grow_type_and_daily_routine(self):
+        self.app.include_router(grows.router, prefix="/grows")
+        self.set(germination_date=self.day(71))
+        self.refresh()
+        self.assertIn("Sem flip registrado, a floração ainda não começou", self.newest("bobby", 133, 140))
+        response = self.api.patch(f"/grows/{self.grow.id}", json={"grow_type": "outdoor"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.newest("person", 140, 126), "Você informou o tipo do ambiente: externo. "
+                                                          "Sem flip registrado, vale a estimativa padrão de 126 dias.")
+
+    def test_moving_to_another_grow(self):
+        self.set(germination_date=self.day(71))
+        self.refresh()
+        outside = Grow(id=uuid.uuid4(), user_id=self.owner.id, name="Quintal", grow_type="outdoor", start_date=self.today)
+        self.session.add(outside)
+        self.session.commit()
+        self.patch_plant(grow_id=str(outside.id))
+        self.assertTrue(self.newest("person", 140, 126).startswith("Você informou o tipo do ambiente: externo."))
+
+    def test_first_edit_before_any_history_shows_the_previous_estimate(self):
+        self.session.query(BobChange).delete()
+        self.session.commit()
+        self.patch_plant(strain_type="auto")
+        self.newest("person", 126, 90)
+
+    def test_long_names_fit_the_column(self):
+        name = "Dream Auto " + "x" * 89
+        self.strain(name, days=75)
+        self.patch_plant(strain_type="auto", strain_name=name, germination_date=self.day(40).isoformat())
+        self.assertLessEqual(len(self.newest("person", 126, 75)), 300)
+        self.assertEqual(len(bobby_changes._fit("a" * 400)), BobChange.__table__.c.reason.type.length)
 
 
 class TargetTests(ChangesBase):

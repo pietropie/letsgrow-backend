@@ -187,6 +187,7 @@ async def update_grow(
     # Ventiladores ganham id estavel (vinculo com a posicao do rele do Hub)
     if "fans" in changes:
         changes["fans"] = normalize_fans(changes["fans"], grow.fans)
+    type_before = grow.grow_type
     schedule_before = (grow.photoperiod_on_at, grow.photoperiod_light_minutes)
     # Programacao de luz: duracao em minutos, texto derivado e compatibilidade com "N/M".
     apply_photoperiod(grow, changes)
@@ -214,7 +215,7 @@ async def update_grow(
         await sync_grow_relays(db, grow, schedule_changed=schedule_changed)
     await db.commit()
     if schedule_changed or "grow_type" in changes:
-        await bobby_changes.refresh_grow(db, grow.id)
+        await bobby_changes.refresh_grow(db, grow.id, type_before)
     await db.refresh(grow)
     return _grow_response(grow, await latest_grow_env(db, grow.id))
 

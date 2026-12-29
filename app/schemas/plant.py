@@ -99,7 +99,7 @@ class PlantCycleFields(BaseModel):
     cycle_day: int | None = None             # dia desde germination_date (o primeiro é o dia 1); para na colheita
     cycle_total_days: int | None = None      # duração ESTIMADA do ciclo; null sem base ou se cycle_day já passou dela
     cycle_basis: Literal[                    # de onde veio a estimativa
-        "strain_cycle", "auto_default", "strain_auto_default", "photo_default",
+        "strain_cycle", "auto_default", "strain_auto_default", "photo_default", "flip_late",
         "flip_plus_expected", "flip_plus_strain", "flip_plus_default",
     ] | None = None
     cycle_past_estimate: bool = False        # cycle_day passou da estimativa

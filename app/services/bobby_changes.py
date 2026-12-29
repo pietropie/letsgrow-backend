@@ -11,21 +11,23 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Iterable
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, fields, replace
 from datetime import date, datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.bob import BobChange
+from app.models.event import GrowEvent
 from app.models.grow import Grow
 from app.models.plant import Plant
 from app.services import ideal_ranges as ranges
 from app.services import phase_proposals as proposals
-from app.services.brazil_time import brazil_today
+from app.services.brazil_time import brazil_date, brazil_today
 from app.services.plant_cycle import (
-    AUTO_CYCLE_DAYS, DEFAULT_FLOWERING_DAYS, PlantCycle, cycle_estimate, cycle_end_date, plant_cycle, strain_cycle_key,
+    AUTO_CYCLE_DAYS, DEFAULT_FLOWERING_DAYS, PHOTO_CYCLE_DAYS, Cause, CycleEstimate, CycleSignals, PlantCycle, TrichomeReading,
+    cycle_end_date, cycle_estimate, plant_cycle,
 )
 from app.services.strain_images import StrainFacts, strain_facts, strain_key
 
@@ -33,8 +35,9 @@ logger = logging.getLogger(__name__)
 
 CYCLE_FIELD = "cycle_total_days"
 TARGET_FIELD = "target_phase"
+REASON_MAX = 300  # bob_changes.reason
+PERSON, BOBBY = "person", "bobby"  # de onde veio a mudança
 BASELINE = "baseline"  # ponto de partida: guarda o valor, mas não aparece como mudança
-UNDOABLE_RULES = {"strain_cycle", "target_phase"}
 
 _TARGET_LABELS = {"seedling": "Metas de muda", "veg": "Metas de vegetativo", "flower": "Metas de floração",
                   "late_flower": "Metas do fim da floração", None: "Sem metas sugeridas"}
@@ -84,9 +87,11 @@ def change_out(change: BobChange, history: list[BobChange]) -> dict:
         "id": change.id, "plant_id": change.plant_id, "grow_id": change.grow_id, "field": change.field,
         "old_value": change.old_value, "new_value": change.new_value,
         "old_label": _label(change.field, change.old_value), "new_label": _label(change.field, change.new_value),
+        "origin": PERSON if (change.evidence or {}).get("informed") else BOBBY,
         "rule": change.rule, "reason": change.reason, "created_at": change.created_at, "undone_at": change.undone_at,
         # só a mudança que está valendo pode ser desfeita
-        "can_undo": change.undone_at is None and change.rule in UNDOABLE_RULES
+        "can_undo": change.undone_at is None
+                    and (change.rule == "target_phase" or bool((change.evidence or {}).get("key")))
                     and newest is not None and newest.id == change.id,
     }
 
@@ -95,17 +100,40 @@ def visible(history: list[BobChange]) -> list[dict]:
     return [change_out(c, history) for c in history if c.rule != BASELINE]
 
 
+def last_bobby_change(history: list[BobChange]) -> dict | None:
+    """A mudança que está valendo, se foi o Bobby que fez. Se foi um dado da pessoa, nada a anunciar."""
+    changes = visible(history)
+    return changes[0] if changes and changes[0]["origin"] == BOBBY else None
+
+
+async def _signals(db: AsyncSession, plant: Plant, indoor: bool) -> CycleSignals:
+    rows = (await db.execute(
+        select(GrowEvent).where(
+            GrowEvent.plant_id == plant.id,
+            GrowEvent.trichome_clear_pct.is_not(None) | GrowEvent.trichome_amber_pct.is_not(None),
+            GrowEvent.event_date <= datetime.now(timezone.utc),
+        ).order_by(GrowEvent.event_date, GrowEvent.id)
+    )).scalars().all()
+    return CycleSignals(indoor, tuple(
+        TrichomeReading(str(e.id), brazil_date(e.event_date), e.trichome_clear_pct or 0, e.trichome_amber_pct or 0)
+        for e in rows))
+
+
+async def _is_indoor(db: AsyncSession, grow_id: uuid.UUID) -> bool:
+    return (await db.execute(select(Grow.grow_type).where(Grow.id == grow_id))).scalar_one_or_none() == "indoor"
+
+
 async def plant_cycle_view(
     db: AsyncSession, plant: Plant, strain: StrainFacts | None, last_record: datetime | None, today: date,
 ) -> tuple[PlantCycle, dict | None]:
     """(ciclo da planta com o que foi desfeito, última mudança do Bobby)."""
     history = await plant_history(db, plant.id)
-    cycle = plant_cycle(plant, strain, cycle_end_date(plant, last_record, today), today, blocked_keys(history))
+    signals = await _signals(db, plant, await _is_indoor(db, plant.grow_id))
+    cycle = plant_cycle(plant, strain, cycle_end_date(plant, last_record, today), today, blocked_keys(history), signals)
     if cycle.phase_estimate:
         refused = (await proposals.refused_phases(db, [plant.id])).get(plant.id)
         cycle = replace(cycle, phase_estimate=proposals.capped(cycle.phase_estimate, refused))
-    changes = visible(history)
-    return cycle, changes[0] if changes else None
+    return cycle, last_bobby_change(history)
 
 
 # ─── Metas do ambiente ───────────────────────────────────────────────────────
@@ -118,12 +146,12 @@ class GrowTargets:
 
 
 def _target_phase(
-    plant: Plant, strain: StrainFacts | None, refused: str | None, today: date,
+    plant: Plant, strain: StrainFacts | None, refused: str | None, indoor: bool, today: date,
 ) -> tuple[str | None, bool]:
     """(fase que conta para as metas, é estimada?)."""
     if plant.current_phase and plant.current_phase != "unknown":
         return plant.current_phase, False
-    phase = proposals.capped(plant_cycle(plant, strain, today, today).phase_estimate, refused)
+    phase = proposals.capped(plant_cycle(plant, strain, today, today, signals=CycleSignals(indoor)).phase_estimate, refused)
     # Metas de floração são mais secas: só com o flip ou a fase registrados, nunca pela idade.
     if phase == "flower" and not (plant.strain_type == "photo" and plant.flip_date):
         phase = "veg"
@@ -137,9 +165,10 @@ async def _computed_targets(db: AsyncSession, grow_id: uuid.UUID, today: date) -
     unknown = [p for p in plants if p.current_phase == "unknown"]
     facts = await strain_facts(db, [p.strain_name for p in unknown])
     refused = await proposals.refused_phases(db, [p.id for p in unknown])
+    indoor = await _is_indoor(db, grow_id)
     counted: list[tuple[Plant, str, bool]] = []
     for plant in plants:
-        phase, estimated = _target_phase(plant, facts.get(strain_key(plant.strain_name)), refused.get(plant.id), today)
+        phase, estimated = _target_phase(plant, facts.get(strain_key(plant.strain_name)), refused.get(plant.id), indoor, today)
         if phase:
             counted.append((plant, phase, estimated))
     phase, basis = ranges.grow_phase([p for _, p, _ in counted] or ["unknown"] * bool(plants))
@@ -178,13 +207,104 @@ def _br(day: date) -> str:
     return day.strftime("%d/%m/%Y")
 
 
-def _cycle_reason(plant: Plant, strain: StrainFacts | None, basis: str | None) -> str:
+@dataclass(frozen=True)
+class PlantFacts:
+    """O que a pessoa informa e entra na estimativa do ciclo, como estava antes de uma edição."""
+    strain_type: str | None
+    seed_type: str | None
+    strain_name: str | None
+    germination_date: date | None
+    flip_date: date | None
+    expected_harvest_days: int | None
+    current_phase: str | None
+    grow_id: uuid.UUID
+    grow_type: str | None = None  # None = o tipo atual do ambiente em `grow_id`
+
+
+def plant_facts(plant: Plant, grow_type: str | None = None) -> PlantFacts:
+    """Chame ANTES de alterar a planta e passe o resultado a `refresh`."""
+    return PlantFacts(**{f.name: getattr(plant, f.name) for f in fields(PlantFacts) if f.name != "grow_type"},
+                      grow_type=grow_type)
+
+
+_TYPE_NAMES = {"auto": "automática", "photo": "fotoperiódica", "autoflower": "automática"}
+_GROW_NAMES = {"indoor": "interno", "outdoor": "externo", "greenhouse": "estufa"}
+
+
+def _informed_item(name: str, now: PlantFacts) -> tuple[bool, str, str]:
+    """(informou? senão retirou, o dado, o valor)."""
+    value = getattr(now, name)
+    flip = "flip" if now.grow_type == "indoor" else "início da floração"  # o nome que a tela usa
+    if name == "strain_type":
+        return True, "o tipo", _TYPE_NAMES.get(value, "não informado")
+    if name == "seed_type":
+        return True, "o tipo da semente", _TYPE_NAMES.get(value, "não informado")
+    if name == "strain_name":
+        return bool(value), "a variedade", value or ""
+    if name == "current_phase":
+        return True, "a fase", _PHASE_NAMES.get(value, "não informada")
+    if name == "grow_type":
+        return True, "o tipo do ambiente", _GROW_NAMES.get(value, value or "não informado")
+    if name == "expected_harvest_days":
+        return bool(value), "os dias de floração", str(value or "")
+    if name == "flip_date":
+        return (True, f"o {flip} em {_br(value)}", "") if value else (False, f"a data do {flip}", "")
+    return True, f"a germinação em {_br(value)}", ""
+
+
+def _fit(reason: str) -> str:
+    return reason if len(reason) <= REASON_MAX else reason[:REASON_MAX - 1].rstrip() + "…"
+
+
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} e {items[-1]}"
+
+
+def _informed_reason(plant: Plant, strain: StrainFacts | None, now: CycleEstimate, facts: PlantFacts, names: list[str]) -> str:
+    items = [_informed_item(name, facts) for name in names]
+    given = [(what, value) for informed, what, value in items if informed]
+    removed = [what for informed, what, _ in items if not informed]
+    tail = "".join(f" {_cause_reason(c)}" for c in now.causes if c.rule.startswith("trichomes"))
+    if names == ["flip_date"] and given and (now.basis or "").startswith("flip_plus_"):
+        days, source = {
+            "flip_plus_expected": (plant.expected_harvest_days, "como está na planta"),
+            "flip_plus_strain": (strain.flowering_days if strain else None, f"pela ficha da {strain.name if strain else ''}"),
+            "flip_plus_default": (DEFAULT_FLOWERING_DAYS, "o padrão"),
+        }[now.basis]
+        return _fit(f"Você informou {given[0][0]}: são mais {days} dias de floração, {source}.{tail}")
+    said = []
+    if len(given) == 1:
+        what, value = given[0]
+        said.append(f"Você informou {what}: {value}." if value else f"Você informou {what}.")
+    elif given:
+        said.append(f"Você informou {_join([f'{what} ({value})' if value else what for what, value in given])}.")
+    if removed:
+        said.append(f"Você retirou {_join(removed)}.")
+    return _fit(f"{' '.join(said)} {_cycle_reason(plant, strain, now)}{tail}")
+
+
+def _cause_reason(cause: Cause) -> str:
+    data = cause.data
+    if cause.rule == "strain_cycle":
+        return f"A ficha da {data['strain']} indica {data['days']} dias do plantio à colheita."
+    if cause.rule == "flip_late":
+        return f"Sem flip registrado, a floração ainda não começou: depois dele são cerca de {data['flowering']} dias."
+    day = _br(date.fromisoformat(data["date"]))
+    if cause.rule == "trichomes_clear":
+        return f"Tricomas {data['clear']}% transparentes em {day}: a planta ainda não está madura."
+    return f"Tricomas {data['amber']}% âmbar em {day}: a planta já está na janela de colheita."
+
+
+def _cycle_reason(plant: Plant, strain: StrainFacts | None, now: CycleEstimate) -> str:
+    basis = now.basis
+    if basis == "flip_late":
+        return _cause_reason(now.causes[0])
     if basis == "strain_cycle":
         return f"A ficha da {strain.name} indica {strain.cycle_total_days} dias do plantio à colheita."
     if basis in ("auto_default", "strain_auto_default"):
         return f"Automática sem ciclo próprio na ficha: estimativa padrão de {AUTO_CYCLE_DAYS} dias."
     if basis == "photo_default":
-        return "Fotoperiódica sem flip registrado: estimativa padrão."
+        return f"Sem flip registrado, vale a estimativa padrão de {PHOTO_CYCLE_DAYS} dias."
     if basis == "flip_plus_expected":
         return f"Flip em {_br(plant.flip_date)} mais {plant.expected_harvest_days} dias de floração informados na planta."
     if basis == "flip_plus_strain":
@@ -194,33 +314,88 @@ def _cycle_reason(plant: Plant, strain: StrainFacts | None, basis: str | None) -
     return "Faltam dados da planta para estimar o ciclo."
 
 
-async def _refresh_plant(db: AsyncSession, plant: Plant, grow: Grow, today: date) -> None:
+async def _informed(
+    db: AsyncSession, plant: Plant, strain: StrainFacts | None, now: CycleEstimate, before: PlantFacts, after: PlantFacts,
+    blocked: frozenset[str], signals: CycleSignals, today: date,
+) -> tuple[int | None, list[str]]:
+    """(estimativa sem a edição da pessoa, dados editados que a mudaram).
+
+    As duas contas usam a mesma ficha, os mesmos registros e o mesmo dia: a diferença só pode vir da edição.
+    """
+    old_strain = strain
+    if strain_key(before.strain_name) != strain_key(after.strain_name):
+        old_strain = (await strain_facts(db, [before.strain_name])).get(strain_key(before.strain_name))
+
+    def total(facts: PlantFacts) -> int | None:
+        day = (today - facts.germination_date).days + 1 if facts.germination_date else None
+        sheet = strain if facts.strain_name == after.strain_name else old_strain
+        return cycle_estimate(facts, sheet, blocked, day, replace(signals, indoor=facts.grow_type == "indoor")).total
+
+    old = total(before)
+    if old == now.total:
+        return old, []
+    changed = [f.name for f in fields(PlantFacts)
+               if f.name != "grow_id" and getattr(before, f.name) != getattr(after, f.name)]
+    # Entre os dados editados, só os que mudam a conta; se só juntos mudam, todos.
+    alone = [n for n in changed if total(replace(after, **{n: getattr(before, n)})) != now.total]
+    return old, alone or changed
+
+
+async def _refresh_plant(db: AsyncSession, plant: Plant, grow: Grow, today: date, before: PlantFacts | None = None) -> None:
     strain = (await strain_facts(db, [plant.strain_name])).get(strain_key(plant.strain_name))
     history = await plant_history(db, plant.id)
-    total, basis = cycle_estimate(plant, strain, blocked_keys(history))
-    await proposals.sync(db, plant, grow, strain, total, today)
+    day = (today - plant.germination_date).days + 1 if plant.germination_date else None
+    signals = await _signals(db, plant, grow.grow_type == "indoor")
+
+    def estimate(blocked: frozenset[str]) -> CycleEstimate:
+        return cycle_estimate(plant, strain, blocked, day, signals)
+
+    await proposals.sync(db, plant, grow, strain, estimate(blocked_keys(history)).total, today)
     if plant.is_active and plant.germination_date is not None and plant.harvest_date is None:
-        _log_cycle(db, plant, strain, history, total, basis)
+        informed = None
+        if before is not None:
+            blocked = blocked_keys(history)
+            now, after = estimate(blocked), plant_facts(plant, grow.grow_type)
+            old, names = await _informed(db, plant, strain, now, before, after, blocked, signals, today)
+            if names:
+                informed = old, names, _informed_reason(plant, strain, now, after, names)
+        _log_cycle(db, plant, strain, history, estimate, informed)
 
 
 def _log_cycle(
-    db: AsyncSession, plant: Plant, strain: StrainFacts | None, history: list[BobChange], total: int | None, basis: str | None,
+    db: AsyncSession, plant: Plant, strain: StrainFacts | None, history: list[BobChange],
+    estimate: Callable[[frozenset[str]], CycleEstimate], informed: tuple[int | None, list[str], str] | None = None,
 ) -> None:
+    blocked = blocked_keys(history)
+    now = estimate(blocked)
     newest = _newest(history, CYCLE_FIELD)
-    if newest is not None and _recorded(newest) == total:
+    if newest is not None and _recorded(newest) == now.total:
         return
-    change = BobChange(user_id=plant.user_id, plant_id=plant.id, field=CYCLE_FIELD, new_value=total,
-                       rule=basis or "no_estimate", reason=_cycle_reason(plant, strain, basis))
-    if basis == "strain_cycle" and total != AUTO_CYCLE_DAYS:
-        # "Anterior" é o que vale sem a ficha: é para onde o Desfazer volta.
-        change.old_value = AUTO_CYCLE_DAYS
-        change.evidence = {"key": strain_cycle_key(strain), "strain": strain.name, "days": strain.cycle_total_days}
-    elif newest is None:
-        change.rule = BASELINE
+    known = set(((newest.evidence if newest else None) or {}).get("keys", [])) - blocked
+    keys = [c.key for c in now.causes]
+    change = BobChange(user_id=plant.user_id, plant_id=plant.id, field=CYCLE_FIELD, new_value=now.total,
+                       rule=now.basis or "no_estimate", reason=_cycle_reason(plant, strain, now),
+                       evidence={"keys": keys})
+    # A primeira estimativa da planta não é uma edição: segue como no cadastro.
+    if informed and (newest is not None or informed[0] is not None):
+        change.old_value, names, change.reason = informed
+        change.evidence = {"keys": keys, "informed": names}  # corrige-se o dado, não há o que desfazer
+        db.add(change)
+        return
+    for cause in reversed(now.causes):
+        # "Anterior" é o que vale sem este dado: é para onde o Desfazer volta.
+        without = estimate(blocked | {cause.key}).total
+        if cause.key not in known and without != now.total:
+            change.rule, change.reason, change.old_value = cause.rule, _cause_reason(cause), without
+            change.evidence = {"key": cause.key, "keys": keys, **cause.data}
+            break
     else:
-        change.old_value = _recorded(newest)
-        if basis == "strain_cycle":
-            change.rule = "auto_default"  # a ficha confirma os 90: desfazer não mudaria nada
+        if newest is None:
+            change.rule = BASELINE
+        else:  # a ficha ou um registro mudou, ou algo foi desfeito: não há evidência para desfazer
+            change.old_value = _recorded(newest)
+            if any(k.startswith("trichomes") for k in known - set(keys)):
+                change.reason = "Os registros de tricomas mudaram."
     db.add(change)
 
 
@@ -253,8 +428,14 @@ async def _refresh_grow(db: AsyncSession, grow_id: uuid.UUID, today: date) -> No
                      evidence={"mix": [{"phase": m["phase"], "count": m["count"]} for m in held.mix]}))
 
 
-async def refresh(db: AsyncSession, plant_ids: Iterable[uuid.UUID], grow_ids: Iterable[uuid.UUID] = ()) -> None:
-    """Registra o que mudou depois de um dado novo. Já com o dado salvo; nunca derruba o pedido."""
+async def refresh(
+    db: AsyncSession, plant_ids: Iterable[uuid.UUID], grow_ids: Iterable[uuid.UUID] = (),
+    before: dict[uuid.UUID, PlantFacts] | None = None,
+) -> None:
+    """Registra o que mudou depois de um dado novo. Já com o dado salvo; nunca derruba o pedido.
+
+    `before`: os dados da planta antes da edição (`plant_facts`), quando foi a pessoa que editou.
+    """
     try:
         async with db.begin_nested():
             # Trava em ordem fixa: dois pedidos ao mesmo tempo não gravam a mesma mudança duas vezes.
@@ -262,13 +443,17 @@ async def refresh(db: AsyncSession, plant_ids: Iterable[uuid.UUID], grow_ids: It
                 select(Plant).where(Plant.id.in_(set(plant_ids))).order_by(Plant.id).with_for_update()
                 .execution_options(populate_existing=True)
             )).scalars().all()
-            grows = {p.grow_id for p in plants} | set(grow_ids)
+            before = before or {}
+            grows = {p.grow_id for p in plants} | set(grow_ids) | {f.grow_id for f in before.values()}
             by_id = {g.id: g for g in (await db.execute(
                 select(Grow).where(Grow.id.in_(grows)).order_by(Grow.id).with_for_update()
             )).scalars().all()}
             today = brazil_today()
             for plant in plants:
-                await _refresh_plant(db, plant, by_id[plant.grow_id], today)
+                facts = before.get(plant.id)
+                if facts is not None and facts.grow_type is None:
+                    facts = replace(facts, grow_type=by_id[facts.grow_id].grow_type)
+                await _refresh_plant(db, plant, by_id[plant.grow_id], today, facts)
             for grow_id in sorted(grows):
                 await _refresh_grow(db, grow_id, today)
         await db.commit()
@@ -276,10 +461,10 @@ async def refresh(db: AsyncSession, plant_ids: Iterable[uuid.UUID], grow_ids: It
         logger.warning("Bobby: não registrou as mudanças de estimativa: %s", exc)
 
 
-async def refresh_grow(db: AsyncSession, grow_id: uuid.UUID) -> None:
-    """A luz ou o tipo do ambiente mudou: vale para todas as plantas dele."""
-    ids = (await db.execute(select(Plant.id).where(Plant.grow_id == grow_id, Plant.is_active.is_(True)))).scalars().all()
-    await refresh(db, ids, [grow_id])
+async def refresh_grow(db: AsyncSession, grow_id: uuid.UUID, old_type: str | None = None) -> None:
+    """A luz ou o tipo do ambiente mudou (`old_type` = o de antes): vale para todas as plantas dele."""
+    plants = (await db.execute(select(Plant).where(Plant.grow_id == grow_id, Plant.is_active.is_(True)))).scalars().all()
+    await refresh(db, [p.id for p in plants], [grow_id], {p.id: plant_facts(p, old_type) for p in plants})
 
 
 async def refresh_all(db: AsyncSession) -> int:

@@ -126,7 +126,7 @@ class PlantCycleTests(HomeBase):
     def test_phase_ranges(self):
         cases = {
             "auto": {7: "germination", 8: "seedling", 21: "seedling", 22: "veg", 35: "veg", 36: "flower"},
-            "photo": {7: "germination", 8: "seedling", 22: "veg", 36: "veg", 126: "veg", 127: None},
+            "photo": {7: "germination", 8: "seedling", 22: "veg", 36: "veg", 126: "veg", 127: "veg"},  # indoor sem flip: a estimativa acompanha
             "unknown": {7: "germination", 8: "seedling", 22: "veg", 35: "veg", 36: None},
         }
         for kind, days in cases.items():

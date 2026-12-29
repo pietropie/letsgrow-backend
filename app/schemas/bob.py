@@ -34,7 +34,7 @@ class BobAlertResponse(BaseModel):
 
 
 class BobbyChangeOut(BaseModel):
-    """Uma estimativa que o Bobby mudou sozinho (UX item 35)."""
+    """Uma estimativa que mudou (UX item 35): pelo Bobby ou por um dado que a pessoa editou."""
     id: uuid.UUID
     plant_id: uuid.UUID | None
     grow_id: uuid.UUID | None
@@ -43,6 +43,7 @@ class BobbyChangeOut(BaseModel):
     new_value: Any = None
     old_label: str
     new_label: str
+    origin: Literal["bobby", "person"]  # person = "Informado por você": corrige-se o dado, sem Desfazer
     rule: str
     reason: str
     created_at: datetime

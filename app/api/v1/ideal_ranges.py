@@ -35,7 +35,7 @@ async def ranges_view(db: AsyncSession, grow: Grow) -> dict:
     custom = await custom_ranges(db, grow.id)
     targets = await bobby_changes.grow_targets(db, grow.id)
     phase = targets.phase
-    changes = bobby_changes.visible(await bobby_changes.grow_history(db, grow.id))
+    change = bobby_changes.last_bobby_change(await bobby_changes.grow_history(db, grow.id))
     items = []
     for metric in ranges.RANGE_METRICS:
         meta = catalog.METRICS[metric]
@@ -50,7 +50,7 @@ async def ranges_view(db: AsyncSession, grow: Grow) -> dict:
             "adjustable": metric in ranges.ADJUSTABLE,
         })
     return {"grow_id": grow.id, "phase": phase, "phase_basis": targets.basis, "phase_mix": targets.mix,
-            "last_bobby_change": changes[0] if changes else None, "ranges": items}
+            "last_bobby_change": change, "ranges": items}
 
 
 @router.get("/{grow_id}/ideal-ranges", response_model=IdealRangesOut)
