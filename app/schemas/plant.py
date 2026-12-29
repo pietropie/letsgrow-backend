@@ -93,7 +93,20 @@ class PlantResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class PlantDetailResponse(PlantResponse):
+class PlantCycleFields(BaseModel):
+    """Dia do ciclo e estimativas (UX item 35), calculados na leitura em services/plant_cycle.py."""
+    cycle_day: int | None = None             # dia desde germination_date (o primeiro é o dia 1); para na colheita
+    cycle_total_days: int | None = None      # duração ESTIMADA do ciclo; null sem base ou se cycle_day já passou dela
+    cycle_basis: Literal[                    # de onde veio a estimativa
+        "auto_default", "strain_auto_default", "photo_default",
+        "flip_plus_expected", "flip_plus_strain", "flip_plus_default",
+    ] | None = None
+    cycle_past_estimate: bool = False        # cycle_day passou da estimativa
+    # fase provável pela idade, só com current_phase "unknown"; não é a fase registrada
+    phase_estimate: Literal["germination", "seedling", "veg", "flower"] | None = None
+
+
+class PlantDetailResponse(PlantResponse, PlantCycleFields):
     """PlantResponse com lista de eventos embutida — usada em GET /plants/{plant_id}."""
     events: list[EventResponse] = []
 
@@ -106,7 +119,7 @@ class BobTipResponse(BaseModel):
     icon: str           # Emoji representando o cenário
 
 
-class PlantSummary(BaseModel):
+class PlantSummary(PlantCycleFields):
     """Resumo para o card da home: últimas leituras de ambiente, PPM e rega.
 
     Temperatura/umidade são compartilhadas entre plantas do mesmo grow.

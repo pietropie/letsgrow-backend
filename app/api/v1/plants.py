@@ -1,6 +1,6 @@
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from dataclasses import asdict
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -11,7 +11,9 @@ from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.services.storage import BUCKET_EVENTS, presign_download, strain_image_url_for_response
-from app.services.strain_images import strain_key, stored_strain_images
+from app.services.strain_images import StrainFacts, strain_facts, strain_key
+from app.services.brazil_time import brazil_today
+from app.services.plant_cycle import cycle_end_date, plant_cycle
 from app.services.home_suggestions import last_event, load_plant_context, next_action
 from app.services.upload_access import owns_upload, require_owned_event_photos
 from app.services.grow_env import latest_grow_measurements
@@ -37,7 +39,6 @@ from app.services.plant_phase import apply_phase_event
 from app.services.subscription import check_plant_limit
 
 logger = logging.getLogger(__name__)
-_BRAZIL_TZ = timezone(timedelta(hours=-3))
 
 router = APIRouter()
 
@@ -134,27 +135,19 @@ async def _compute_plant_summary(db: AsyncSession, plant: Plant) -> PlantSummary
     )
 
     # Busca imagem da strain — falha silenciosa (sem imagem é ok)
-    strain_image_url: str | None = None
-    if plant.strain_name:
-        images = await stored_strain_images(db, [plant.strain_name])
-        strain_image_url = strain_image_url_for_response(images.get(strain_key(plant.strain_name)))
+    strain = await _plant_strain(db, plant)
+    strain_image_url = strain_image_url_for_response(strain.image_url) if strain else None
 
     photo_event, photo_url = await _latest_plant_photo(db, plant)
-    today = datetime.now(_BRAZIL_TZ).date()
+    today = brazil_today()
     ctx = await load_plant_context(db, plant, today)
     action = next_action(ctx)
     latest = last_event(ctx)
     event_count = (
         await db.execute(select(func.count(GrowEvent.id)).where(GrowEvent.plant_id == plant.id))
     ).scalar() or 0
-    cycle_start, cycle_end = plant.germination_date, plant.harvest_date
-    if cycle_end is None:
-        last_record = latest["event_date"] if latest else None
-        if plant.is_active:
-            cycle_end = today
-        elif last_record is not None:
-            cycle_end = (last_record if last_record.tzinfo else last_record.replace(tzinfo=timezone.utc)) \
-                .astimezone(_BRAZIL_TZ).date()
+    cycle_start = plant.germination_date
+    cycle_end = cycle_end_date(plant, latest["event_date"] if latest else None, today)
     cycle_days = (cycle_end - cycle_start).days + 1 if cycle_start and cycle_end and cycle_end >= cycle_start else None
 
     return PlantSummary(
@@ -180,7 +173,12 @@ async def _compute_plant_summary(db: AsyncSession, plant: Plant) -> PlantSummary
         cycle_start=cycle_start,
         cycle_end=cycle_end if cycle_start else None,
         cycle_days=cycle_days,
+        **asdict(plant_cycle(plant, strain, cycle_end, today)),
     )
+
+
+async def _plant_strain(db: AsyncSession, plant: Plant) -> StrainFacts | None:
+    return (await strain_facts(db, [plant.strain_name])).get(strain_key(plant.strain_name))
 
 
 async def _latest_plant_photo(db: AsyncSession, plant: Plant) -> tuple[GrowEvent | None, str | None]:
@@ -389,7 +387,10 @@ async def get_plant(
     if not plant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Planta não encontrada")
     response = PlantDetailResponse.model_validate(plant)
+    today = brazil_today()
+    end = cycle_end_date(plant, plant.events[0].event_date if plant.events else None, today)
     return response.model_copy(update={
+        **asdict(plant_cycle(plant, await _plant_strain(db, plant), end, today)),
         "events": [_private_event_response(event, current_user.id) for event in plant.events],
     })
 
