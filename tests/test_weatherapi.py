@@ -50,11 +50,12 @@ class ApiBase(WeatherTestCase):
                                        new=lambda **kw: REAL_CLIENT(transport=transport, **kw)))
         self.logs = io.StringIO()
         handler = logging.StreamHandler(self.logs)
-        root, level = logging.getLogger(), logging.getLogger().level
-        root.addHandler(handler)
-        root.setLevel(logging.DEBUG)  # mesmo com tudo ligado, a chave não pode sair
-        self.addCleanup(root.setLevel, level)
-        self.addCleanup(root.removeHandler, handler)
+        # "app" à parte: com o app.main importado, o log dele não chega ao raiz
+        for log in (logging.getLogger(), logging.getLogger("app")):
+            self.addCleanup(log.setLevel, log.level)
+            self.addCleanup(log.removeHandler, handler)
+            log.addHandler(handler)
+            log.setLevel(logging.DEBUG)  # mesmo com tudo ligado, a chave não pode sair
 
     def reply(self, request):
         self.requests.append(request)
