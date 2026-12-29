@@ -27,6 +27,7 @@ _PERSONAL_JOB_ID = "personal_push"
 _MAINTENANCE_JOB_ID = "account_maintenance"
 _BILLING_JOB_ID = "billing_reconcile"
 _CHAT_ATTACHMENTS_JOB_ID = "chat_attachment_retention"
+_BOBBY_ESTIMATES_JOB_ID = "bobby_estimates"
 
 # Instância global — importada pelo main.py e pelo endpoint admin
 scheduler = AsyncIOScheduler(timezone="UTC")
@@ -116,6 +117,18 @@ async def _run_chat_attachment_retention() -> None:
         logger.error("Erro na retenção dos anexos do chat: %s", exc, exc_info=True)
 
 
+async def _run_bobby_estimates() -> None:
+    """Estimativas que mudam só com a passagem dos dias (UX item 35)."""
+    try:
+        from app.database import AsyncSessionLocal
+        from app.services.bobby_changes import refresh_all
+
+        async with AsyncSessionLocal() as db:
+            await refresh_all(db)
+    except Exception as exc:
+        logger.error("Erro na atualização das estimativas do Bobby: %s", exc, exc_info=True)
+
+
 def _schedule_job(hour: int, minute: int) -> None:
     """Registra (ou substitui) o job de push diário no scheduler."""
     if scheduler.get_job(_JOB_ID):
@@ -179,6 +192,14 @@ def setup_background_jobs() -> None:
         name="Retenção de 30 dias dos anexos do chat do Bobby",
         replace_existing=True,
         misfire_grace_time=1800,  # atrasada, ainda roda antes do mirror das 06:15
+    )
+    scheduler.add_job(
+        _run_bobby_estimates,
+        trigger=CronTrigger(hour=3, minute=10, timezone="UTC"),  # 00:10 em Brasília: o dia virou
+        id=_BOBBY_ESTIMATES_JOB_ID,
+        name="Estimativas do Bobby (ciclo e metas)",
+        replace_existing=True,
+        misfire_grace_time=3600,
     )
 
 

@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.account import AccountDeletionRequest, DataExportRequest, SupportMessage
-from app.models.bob import BobAnomaly, BobFeedback, BobMemory, BobRecommendation
+from app.models.bob import BobAnomaly, BobChange, BobFeedback, BobMemory, BobRecommendation
 from app.models.credits import CreditLedgerEntry, CreditPurchase, CreditQuote
 from app.models.environment_reading import EnvironmentReading
 from app.models.event import GrowEvent
@@ -92,6 +92,7 @@ async def collect_user_data(db: AsyncSession, user: User) -> dict[str, object]:
         "memoria_bobby.json": await _rows(db, select(BobMemory).where(BobMemory.user_id == uid)),
         "correcoes_bobby.json": await _rows(db, select(BobFeedback).where(BobFeedback.user_id == uid)),
         "recomendacoes_bobby.json": await _rows(db, select(BobRecommendation).where(BobRecommendation.user_id == uid)),
+        "mudancas_bobby.json": await _rows(db, select(BobChange).where(BobChange.user_id == uid).order_by(BobChange.created_at)),
         "observacoes_bobby.json": await _rows(db, select(BobAnomaly).where(BobAnomaly.user_id == uid)),
         "preferencias_de_notificacao.json": await _rows(db, select(NotificationPreference).where(NotificationPreference.user_id == uid)),
         "creditos_extrato.json": await _rows(db, select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == uid).order_by(CreditLedgerEntry.created_at)),

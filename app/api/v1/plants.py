@@ -12,8 +12,10 @@ from sqlalchemy.orm import selectinload
 from app.database import get_db
 from app.services.storage import BUCKET_EVENTS, presign_download, strain_image_url_for_response
 from app.services.strain_images import StrainFacts, strain_facts, strain_key
+from app.schemas.bob import BobbyChangeOut
+from app.services import bobby_changes
 from app.services.brazil_time import brazil_today
-from app.services.plant_cycle import cycle_end_date, plant_cycle
+from app.services.plant_cycle import cycle_end_date
 from app.services.home_suggestions import last_event, load_plant_context, next_action
 from app.services.upload_access import owns_upload, require_owned_event_photos
 from app.services.grow_env import latest_grow_measurements
@@ -150,6 +152,9 @@ async def _compute_plant_summary(db: AsyncSession, plant: Plant) -> PlantSummary
     cycle_end = cycle_end_date(plant, latest["event_date"] if latest else None, today)
     cycle_days = (cycle_end - cycle_start).days + 1 if cycle_start and cycle_end and cycle_end >= cycle_start else None
 
+    cycle, change = await bobby_changes.plant_cycle_view(
+        db, plant, strain, latest["event_date"] if latest else None, today)
+
     return PlantSummary(
         plant_id=plant.id,
         temperature=temperature,
@@ -173,7 +178,8 @@ async def _compute_plant_summary(db: AsyncSession, plant: Plant) -> PlantSummary
         cycle_start=cycle_start,
         cycle_end=cycle_end if cycle_start else None,
         cycle_days=cycle_days,
-        **asdict(plant_cycle(plant, strain, cycle_end, today)),
+        **asdict(cycle),
+        last_bobby_change=change,
     )
 
 
@@ -262,6 +268,7 @@ async def create_plant(
     plant = Plant(user_id=current_user.id, **payload)
     db.add(plant)
     await db.commit()
+    await bobby_changes.refresh(db, [plant.id])
     await db.refresh(plant)
     return plant
 
@@ -388,9 +395,11 @@ async def get_plant(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Planta não encontrada")
     response = PlantDetailResponse.model_validate(plant)
     today = brazil_today()
-    end = cycle_end_date(plant, plant.events[0].event_date if plant.events else None, today)
+    cycle, change = await bobby_changes.plant_cycle_view(
+        db, plant, await _plant_strain(db, plant), plant.events[0].event_date if plant.events else None, today)
     return response.model_copy(update={
-        **asdict(plant_cycle(plant, await _plant_strain(db, plant), end, today)),
+        **asdict(cycle),
+        "last_bobby_change": BobbyChangeOut(**change) if change else None,
         "events": [_private_event_response(event, current_user.id) for event in plant.events],
     })
 
@@ -408,6 +417,7 @@ async def update_plant(
 ):
     """Atualiza campos da planta. Apenas campos enviados são alterados."""
     plant = await _get_plant_or_404(plant_id, current_user.id, db)
+    old_grow_id = plant.grow_id
     updates = body.model_dump(exclude_unset=True)
     if not (updates.get("display_name", plant.display_name) or updates.get("strain_name", plant.strain_name)):
         raise HTTPException(status_code=422, detail="Informe um nome para identificar a planta")
@@ -448,6 +458,7 @@ async def update_plant(
         # Mudanca manual de estado desfaz o vinculo com o arquivamento do ambiente.
         plant.archived_with_grow_id = None
     await db.commit()
+    await bobby_changes.refresh(db, [plant.id], [old_grow_id])
     await db.refresh(plant)
     return plant
 
@@ -467,6 +478,7 @@ async def delete_plant(
     plant.is_active = False
     plant.archived_with_grow_id = None
     await db.commit()
+    await bobby_changes.refresh(db, [plant_id])
     return MessageResponse(message="Planta desativada")
 
 
@@ -533,6 +545,7 @@ async def create_event(
     apply_phase_event(plant, body.event_type, body.event_date)
 
     await db.commit()
+    await bobby_changes.refresh(db, [plant_id])
     await db.refresh(event)
 
     await _run_bob_event_hooks(db, plant, event, current_user.id)

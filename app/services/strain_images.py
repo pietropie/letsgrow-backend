@@ -16,6 +16,9 @@ class StrainFacts(NamedTuple):
     image_url: str | None        # o que está no banco; converta com strain_image_url_for_response
     strain_type: str | None      # auto | photo ("photo" também é o padrão quando a ficha não diz)
     flowering_days: int | None   # 0 ou None = não informado
+    cycle_total_days: int | None = None  # do plantio à colheita; só automáticas com fonte clara
+    slug: str | None = None
+    name: str | None = None
 
 
 def strain_key(name: str | None) -> str:
@@ -31,7 +34,7 @@ async def strain_facts(db: AsyncSession, names) -> dict[str, StrainFacts]:
     needles = {strain_key(n) for n in names if strain_key(n)}
     if not needles:
         return {}
-    columns = (Strain.image_url, Strain.strain_type, Strain.flowering_days)
+    columns = (Strain.image_url, Strain.strain_type, Strain.flowering_days, Strain.cycle_total_days, Strain.slug, Strain.name)
     found: dict[str, StrainFacts] = {
         strain_key(name): StrainFacts(*facts)
         for name, *facts in (await db.execute(

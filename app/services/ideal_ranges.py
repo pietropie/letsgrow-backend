@@ -14,8 +14,8 @@ Fontes das faixas sugeridas (`needs_review=False` só quando o wiki do projeto d
   volumétrica (tecnologia-sensores-esp32.md). Faixa do desenho do item 28, para revisão.
 - PPM (escala 500) e EC: tabelas de fabricantes variam; valores usuais de cultivo, para revisão.
 
-Sem fase conhecida (plantas sem registro de FASE), vale a sugestão do vegetativo
-(`phase_basis="assumed"`). Colheita, secagem e cura não têm faixa sugerida.
+Sem fase registrada, conta a fase estimada pela idade, até o vegetativo (`phase_basis="estimated"`,
+em services/bobby_changes.py). Sem nenhuma das duas, vale a sugestão do vegetativo (`"assumed"`). Colheita, secagem e cura não têm faixa sugerida.
 """
 from __future__ import annotations
 

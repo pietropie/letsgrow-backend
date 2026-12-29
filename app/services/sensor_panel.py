@@ -20,6 +20,7 @@ from app.models.sensor import SensorDevice, SensorModel, SensorReading
 from app.services import ideal_ranges as ranges
 from app.services import relays as relay_svc
 from app.services import sensor_catalog as catalog
+from app.services.bobby_changes import grow_targets
 
 STALE_AFTER = timedelta(minutes=30)
 STATE_ORDER = {"out": 0, "near": 1, "ok": 2, "none": 3}
@@ -43,10 +44,8 @@ async def custom_ranges(db: AsyncSession, grow_id: uuid.UUID) -> dict[str, tuple
 
 
 async def grow_phase(db: AsyncSession, grow_id: uuid.UUID) -> tuple[str, str]:
-    phases = (await db.execute(
-        select(Plant.current_phase).where(Plant.grow_id == grow_id, Plant.is_active.is_(True))
-    )).scalars().all()
-    return ranges.grow_phase(list(phases))
+    targets = await grow_targets(db, grow_id)
+    return targets.phase, targets.basis
 
 
 def range_out(band: ranges.Effective | None) -> dict | None:
@@ -169,7 +168,8 @@ async def build_panel(db: AsyncSession, grow: Grow) -> dict:
     satellites = [d for d in devices if d.module_type != "hub" and d.is_paired]
     plants = {p.id: p for p in (await db.execute(select(Plant).where(Plant.grow_id == grow.id))).scalars().all()}
     custom = await custom_ranges(db, grow.id)
-    phase, basis = await grow_phase(db, grow.id)
+    targets = await grow_targets(db, grow.id)
+    phase = targets.phase
     photos = await photo_urls(db)
     tz_name = await relay_svc.user_tz(db, grow.user_id)
     light_on = light_on_now(grow, tz_name, now)
@@ -211,7 +211,8 @@ async def build_panel(db: AsyncSession, grow: Grow) -> dict:
     return {
         "grow_id": grow.id,
         "phase": phase,
-        "phase_basis": basis,
+        "phase_basis": targets.basis,
+        "phase_mix": targets.mix,
         "light_on": light_on,
         "hub": hub_out,
         "cards": cards,

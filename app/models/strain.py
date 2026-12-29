@@ -42,6 +42,8 @@ class Strain(Base):
     cbd_pct: Mapped[str | None] = mapped_column(String(120), nullable=True)
     dominant_terpene: Mapped[str | None] = mapped_column(String(60), nullable=True)
     flowering_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Ciclo inteiro, do plantio à colheita (40–200). Só para automáticas com fonte clara; vazio = não se sabe
+    cycle_total_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height_cm: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.bob import BobbyChangeOut
+
 RangeState = Literal["ok", "near", "out", "none"]
 SensorKind = Literal["air", "soil", "light", "solution", "relay", "hub", "co2", "ph", "root"]
 AdjustableMetric = Literal["temp_air", "humidity_air", "vpd_kpa", "lux", "soil_moisture_pct", "ppm"]
@@ -98,11 +100,26 @@ class HubCard(BaseModel):
     clock: str | None
 
 
+class PhaseMixPlant(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class PhaseMixItem(BaseModel):
+    """Plantas do ambiente por fase. As metas seguem a maioria; no empate, a fase mais avançada."""
+    phase: str
+    count: int
+    estimated: int              # quantas estão nesta fase só pela idade
+    plants: list[PhaseMixPlant]
+
+
 class SensorPanelOut(BaseModel):
     grow_id: uuid.UUID
     phase: str
     # plants = fase da maioria das plantas | assumed = nenhuma tem fase (vale o vegetativo) | none = sem plantas
-    phase_basis: Literal["plants", "assumed", "none"]
+    # estimated = a fase vem só da idade das plantas
+    phase_basis: Literal["plants", "estimated", "assumed", "none"]
+    phase_mix: list[PhaseMixItem] = []
     light_on: bool | None
     hub: HubCard | None
     cards: list[SensorCard]
@@ -125,7 +142,9 @@ class IdealRangeOut(BaseModel):
 class IdealRangesOut(BaseModel):
     grow_id: uuid.UUID
     phase: str
-    phase_basis: Literal["plants", "assumed", "none"]
+    phase_basis: Literal["plants", "estimated", "assumed", "none"]
+    phase_mix: list[PhaseMixItem] = []
+    last_bobby_change: BobbyChangeOut | None = None
     ranges: list[IdealRangeOut]
 
 

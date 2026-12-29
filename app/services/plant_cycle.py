@@ -7,7 +7,7 @@ Tudo é calculado na leitura, a partir do que a pessoa cadastrou; nada é gravad
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from app.models.plant import Plant
 from app.services.brazil_time import brazil_date
@@ -37,6 +37,7 @@ class PlantCycle:
     cycle_basis: str | None = None
     cycle_past_estimate: bool = False
     phase_estimate: str | None = None
+    harvest_estimate_date: date | None = None
 
 
 def cycle_end_date(plant: Plant, last_record: datetime | None, today: date) -> date | None:
@@ -60,9 +61,22 @@ def _plant_type(plant: Plant, strain: StrainFacts | None) -> tuple[str | None, b
     return None, False
 
 
-def _total(plant: Plant, strain: StrainFacts | None) -> tuple[int | None, str | None]:
+def strain_cycle_key(strain: StrainFacts) -> str:
+    """Identifica a evidência: ficha e número. Se um dos dois mudar, é um dado novo."""
+    return f"strain_cycle:{strain.slug}:{strain.cycle_total_days}"
+
+
+def cycle_estimate(
+    plant: Plant, strain: StrainFacts | None, blocked: frozenset[str] = frozenset(),
+) -> tuple[int | None, str | None]:
+    """(duração estimada, de onde veio). `blocked`: evidências que a pessoa desfez."""
+    if plant.germination_date is None:
+        return None, None
     kind, from_strain = _plant_type(plant, strain)
     if kind == "auto":
+        if (strain is not None and strain.strain_type == "auto" and strain.cycle_total_days
+                and strain_cycle_key(strain) not in blocked):
+            return strain.cycle_total_days, "strain_cycle"
         # expected_harvest_days e flowering_days contam floração, não o ciclo inteiro: não entram aqui.
         return AUTO_CYCLE_DAYS, "strain_auto_default" if from_strain else "auto_default"
     if kind != "photo":
@@ -92,7 +106,9 @@ def _phase_by_age(day: int, kind: str | None, flipped: bool) -> str | None:
     return "flower" if kind == "auto" else None  # sem o tipo, a idade não separa vegetativo de floração
 
 
-def plant_cycle(plant: Plant, strain: StrainFacts | None, end: date | None, today: date) -> PlantCycle:
+def plant_cycle(
+    plant: Plant, strain: StrainFacts | None, end: date | None, today: date, blocked: frozenset[str] = frozenset(),
+) -> PlantCycle:
     """`end` vem de cycle_end_date: planta colhida ou arquivada para de contar."""
     start = plant.germination_date
     if start is None or end is None or end < start:
@@ -101,7 +117,7 @@ def plant_cycle(plant: Plant, strain: StrainFacts | None, end: date | None, toda
     if plant.harvest_date is not None or plant.current_phase in _ENDED_PHASES:
         return PlantCycle(cycle_day=day)  # já colhida: não há o que estimar
 
-    total, basis = _total(plant, strain)
+    total, basis = cycle_estimate(plant, strain, blocked)
     past = total is not None and day > total
     phase = None
     if plant.current_phase == "unknown" and plant.is_active and not past:
@@ -114,4 +130,5 @@ def plant_cycle(plant: Plant, strain: StrainFacts | None, end: date | None, toda
         cycle_basis=basis,
         cycle_past_estimate=past,
         phase_estimate=phase,
+        harvest_estimate_date=start + timedelta(days=total - 1) if total and not past else None,
     )

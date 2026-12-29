@@ -5,6 +5,7 @@ No application lifespan, PostgreSQL, object store, AI or Redis is started.
 """
 import unittest
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -22,6 +23,7 @@ from app.database import get_db
 from app.models.base import Base
 from app.models.environment_reading import EnvironmentReading
 from app.models.event import GrowEvent
+from app.models.bob import BobChange
 from app.models.grow import Grow
 from app.models.plant import Plant
 from app.models.strain import Strain
@@ -54,13 +56,18 @@ class AsyncSessionAdapter:
     async def rollback(self):
         self.session.rollback()
 
+    @asynccontextmanager
+    async def begin_nested(self):
+        with self.session.begin_nested():
+            yield
+
 
 class PrivateAccessTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine('sqlite://', poolclass=StaticPool, connect_args={'check_same_thread': False})
         Base.metadata.create_all(self.engine, tables=[
             User.__table__, Grow.__table__, Plant.__table__, GrowEvent.__table__, Strain.__table__,
-            EnvironmentReading.__table__,
+            EnvironmentReading.__table__, BobChange.__table__,
         ])
         self.session = Session(self.engine, expire_on_commit=False)
         self.owner = uuid.uuid4()

@@ -15,10 +15,11 @@ from app.database import get_db
 from app.models.grow import Grow, GrowIdealRange
 from app.models.user import User
 from app.schemas.sensor_panel import AdjustableMetric, IdealRangeIn, IdealRangesOut
+from app.services import bobby_changes
 from app.services import ideal_ranges as ranges
 from app.services import sensor_catalog as catalog
 from app.services.auth import get_current_user
-from app.services.sensor_panel import custom_ranges, grow_phase, range_out
+from app.services.sensor_panel import custom_ranges, range_out
 
 router = APIRouter()
 
@@ -32,7 +33,9 @@ async def _grow(grow_id: uuid.UUID, user: User, db: AsyncSession) -> Grow:
 
 async def ranges_view(db: AsyncSession, grow: Grow) -> dict:
     custom = await custom_ranges(db, grow.id)
-    phase, basis = await grow_phase(db, grow.id)
+    targets = await bobby_changes.grow_targets(db, grow.id)
+    phase = targets.phase
+    changes = bobby_changes.visible(await bobby_changes.grow_history(db, grow.id))
     items = []
     for metric in ranges.RANGE_METRICS:
         meta = catalog.METRICS[metric]
@@ -46,7 +49,8 @@ async def ranges_view(db: AsyncSession, grow: Grow) -> dict:
             "suggested": range_out(suggestion),
             "adjustable": metric in ranges.ADJUSTABLE,
         })
-    return {"grow_id": grow.id, "phase": phase, "phase_basis": basis, "ranges": items}
+    return {"grow_id": grow.id, "phase": phase, "phase_basis": targets.basis, "phase_mix": targets.mix,
+            "last_bobby_change": changes[0] if changes else None, "ranges": items}
 
 
 @router.get("/{grow_id}/ideal-ranges", response_model=IdealRangesOut)

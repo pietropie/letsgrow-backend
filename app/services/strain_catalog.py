@@ -110,6 +110,13 @@ def _parse_int(value) -> int | None:
     return int(match.group()) if match else None
 
 
+def _parse_cycle_days(value) -> int | None:
+    """`ciclo_total_dias`: numa faixa ("50–60") vale o maior número, para não apressar a colheita."""
+    numbers = [int(n) for n in re.findall(r"\d+", str(value or ""))]
+    days = max(numbers, default=0)
+    return days if 40 <= days <= 200 else None
+
+
 def _name_from_frontmatter(fm: dict, slug: str) -> str:
     title = fm.get("title")
     if title:
@@ -140,6 +147,7 @@ def build_strain_kwargs(slug: str, text: str, source_file: str) -> dict | None:
         cbd_pct=fm.get("cbd_pct"),
         dominant_terpene=fm.get("terpeno_dominante"),
         flowering_days=_parse_int(fm.get("floração_dias")),
+        cycle_total_days=_parse_cycle_days(fm.get("ciclo_total_dias")),
         height_cm=fm.get("altura_cm"),
         # Resumo sem loja, extração ou efeito de consumo (política da Play; app/rag/content_policy.py)
         summary=sanitize_text(_extract_summary(text)),
@@ -162,6 +170,8 @@ async def upsert_strains(db: AsyncSession, documents: list[tuple[str, str, str]]
         existing = result.scalar_one_or_none()
 
         if existing:
+            if kwargs["cycle_total_days"] is None:
+                del kwargs["cycle_total_days"]  # ficha sem número não apaga o que o admin preencheu
             for field, value in kwargs.items():
                 setattr(existing, field, value)
             updated += 1

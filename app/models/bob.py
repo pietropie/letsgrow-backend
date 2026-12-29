@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import JSON, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -52,6 +52,35 @@ class BobAnomaly(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
+
+
+class BobChange(Base):
+    """O que o Bobby mudou sozinho (só estimativas), com valor anterior, novo, motivo e desfazer."""
+    __tablename__ = "bob_changes"
+    __table_args__ = (CheckConstraint("(plant_id IS NULL) <> (grow_id IS NULL)", name="ck_bob_changes_one_owner"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # planta (duração do ciclo) OU ambiente (metas sugeridas)
+    plant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("plants.id", ondelete="CASCADE"), nullable=True
+    )
+    grow_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("grows.id", ondelete="CASCADE"), nullable=True
+    )
+    # cycle_total_days | target_phase
+    field: Mapped[str] = mapped_column(String(30), nullable=False)
+    old_value: Mapped[dict | int | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    new_value: Mapped[dict | int | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    rule: Mapped[str] = mapped_column(String(30), nullable=False)
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    evidence: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class BobMemory(Base, TimestampMixin):

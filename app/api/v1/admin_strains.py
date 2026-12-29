@@ -46,6 +46,7 @@ class StrainAdminItem(BaseModel):
     cbd_pct: str | None
     dominant_terpene: str | None
     flowering_days: int | None
+    cycle_total_days: int | None = None
     height_cm: str | None
     summary: str | None
     image_url: str | None
@@ -80,6 +81,7 @@ class StrainIn(BaseModel):
     cbd_pct: str | None = None
     dominant_terpene: str | None = None
     flowering_days: int | None = None
+    cycle_total_days: int | None = Field(default=None, ge=40, le=200, description="Do plantio à colheita; só automáticas")
     height_cm: str | None = None
     summary: str | None = None
 
@@ -158,6 +160,7 @@ async def create_strain(
         cbd_pct=body.cbd_pct,
         dominant_terpene=body.dominant_terpene,
         flowering_days=body.flowering_days,
+        cycle_total_days=body.cycle_total_days,
         height_cm=body.height_cm,
         summary=body.summary,
         source_file=f"manual/{slug}.md",
@@ -192,6 +195,8 @@ async def update_strain(
     strain.cbd_pct = body.cbd_pct
     strain.dominant_terpene = body.dominant_terpene
     strain.flowering_days = body.flowering_days
+    if "cycle_total_days" in body.model_fields_set:  # o painel antigo não manda o campo: não apagar
+        strain.cycle_total_days = body.cycle_total_days
     strain.height_cm = body.height_cm
     strain.summary = body.summary
 

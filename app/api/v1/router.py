@@ -20,6 +20,7 @@ from app.api.v1 import (
     billing,
     bob,
     bobby,
+    bobby_changes,
     credits,
     diary,
     environment_readings,
@@ -72,6 +73,7 @@ api_router.include_router(account.router, prefix="/account", tags=["account"])
 api_router.include_router(support.router, prefix="/support", tags=["support"])
 api_router.include_router(bob.router, prefix="/plants", tags=["plants"])
 api_router.include_router(plants.router, prefix="/plants", tags=["plants"])
+api_router.include_router(bobby_changes.router, tags=["bob"])
 api_router.include_router(plans.router, prefix="/plans", tags=["plans"])
 api_router.include_router(strains.router, prefix="/strains", tags=["strains"])
 api_router.include_router(sensors.router, prefix="/sensors", tags=["sensors"])

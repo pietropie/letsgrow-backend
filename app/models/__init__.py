@@ -4,7 +4,7 @@ from app.models.ai_usage import AIModelPrice, AIUsage
 from app.models.app_settings import AppSettings
 from app.models.base import Base
 from app.models.billing import PaymentEvent, PlanPrice, Subscription
-from app.models.bob import BobAnomaly, BobFeedback, BobMemory, BobRecommendation
+from app.models.bob import BobAnomaly, BobChange, BobFeedback, BobMemory, BobRecommendation
 from app.models.credits import CreditLedgerEntry, CreditPackage, CreditPurchase, CreditQuote, CreditTaskCost
 from app.models.environment_reading import EnvironmentReading
 from app.models.event import GrowEvent
@@ -27,6 +27,7 @@ __all__ = [
     "Plant",
     "GrowEvent",
     "BobAnomaly",
+    "BobChange",
     "BobRecommendation",
     "BobMemory",
     "BobFeedback",

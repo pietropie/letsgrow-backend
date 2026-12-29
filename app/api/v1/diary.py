@@ -28,6 +28,7 @@ from app.models.user import User
 from app.services.auth import get_current_user
 from app.services.plant_phase import apply_phase_event
 from app.services.storage import BUCKET_EVENTS, presign_download, strain_image_url_for_response
+from app.services import bobby_changes
 from app.services.strain_images import strain_key, stored_strain_images
 from app.services.upload_access import owns_upload, require_owned_event_photos
 
@@ -215,6 +216,7 @@ async def create_diary_entries(
         apply_phase_event(owned_plants[plant_id], body.event_type, body.event_date)
 
     await db.commit()
+    await bobby_changes.refresh(db, plant_ids)
     for ev in created_events:
         await db.refresh(ev)
 

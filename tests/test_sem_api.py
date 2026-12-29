@@ -32,7 +32,7 @@ from app.models.account import AccountDeletionRequest, DataExportRequest, Suppor
 from app.models.ai_config import AIConfig
 from app.models.app_settings import AppSettings
 from app.models.base import Base
-from app.models.bob import BobAnomaly, BobFeedback, BobMemory, BobRecommendation
+from app.models.bob import BobAnomaly, BobChange, BobFeedback, BobMemory, BobRecommendation
 from app.models.credits import CreditLedgerEntry, CreditPackage, CreditPurchase, CreditQuote, CreditTaskCost
 from app.models.environment_reading import EnvironmentReading
 from app.models.event import GrowEvent
@@ -53,7 +53,7 @@ from app.services.grow_env import latest_grow_measurements
 
 TABLES = [
     User, Grow, Plant, Pot, GrowEvent, EnvironmentReading, SensorDevice, SensorReading, AIConversation,
-    BobRecommendation, BobAnomaly, BobMemory, BobFeedback, NotificationPreference, AppSettings, AIConfig,
+    BobRecommendation, BobAnomaly, BobChange, BobMemory, BobFeedback, NotificationPreference, AppSettings, AIConfig,
     PlanConfig, CreditTaskCost, CreditPackage, CreditQuote, CreditPurchase, CreditLedgerEntry,
     DataExportRequest, AccountDeletionRequest, SupportMessage,
 ]

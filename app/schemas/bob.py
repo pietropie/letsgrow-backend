@@ -2,7 +2,9 @@
 Schemas Pydantic para o endpoint /plants/bob-alerts.
 """
 
-from typing import Literal
+import uuid
+from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -28,6 +30,23 @@ class BobAlertResponse(BaseModel):
     reason: str
     # Registros citados pela regra. Vazio = a regra nao consegue citar a base.
     evidence: list[BobEvidence] = []
+
+
+class BobbyChangeOut(BaseModel):
+    """Uma estimativa que o Bobby mudou sozinho (UX item 35)."""
+    id: uuid.UUID
+    plant_id: uuid.UUID | None
+    grow_id: uuid.UUID | None
+    field: Literal["cycle_total_days", "target_phase"]
+    old_value: Any = None       # dias (planta) ou {"phase", "basis"} (ambiente)
+    new_value: Any = None
+    old_label: str
+    new_label: str
+    rule: str
+    reason: str
+    created_at: datetime
+    undone_at: datetime | None
+    can_undo: bool
 
 
 class BobAlertsResponse(BaseModel):
