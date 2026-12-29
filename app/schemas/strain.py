@@ -3,15 +3,30 @@ import uuid
 from pydantic import BaseModel, field_validator
 
 
+def _image_for_response(value):
+    """strain.image_url guarda a chave do objeto: sai como URL pronta (pré-assinada) ou null."""
+    from app.services.storage import strain_image_url_for_response
+
+    return strain_image_url_for_response(value)
+
+
 class StrainSearchResult(BaseModel):
-    """Item leve retornado por GET /strains/search — usado para autocomplete."""
+    """Item leve retornado por GET /strains/search — autocomplete e lista do campo "Variedade"."""
 
     id: uuid.UUID
     name: str
     strain_type: str | None
     genetics: str | None
+    # Novos (aditivos): o app antigo ignora
+    slug: str | None = None
+    image_url: str | None = None
 
     model_config = {"from_attributes": True}
+
+    @field_validator("image_url", mode="before")
+    @classmethod
+    def _resolve_image_url(cls, value):
+        return _image_for_response(value)
 
 
 class StrainResponse(BaseModel):
@@ -36,6 +51,11 @@ class StrainResponse(BaseModel):
     source_file: str | None = None
 
     model_config = {"from_attributes": True}
+
+    @field_validator("image_url", mode="before")
+    @classmethod
+    def _resolve_image_url(cls, value):
+        return _image_for_response(value)
 
     @field_validator("source_file", mode="before")
     @classmethod

@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -37,14 +37,21 @@ def _aliases_match(aliases: list | None, needle: str, *, contains: bool = True) 
 # GET /strains/search — autocomplete
 # ---------------------------------------------------------------------------
 
+LIST_ALL_MAX = 300
+
+
 @router.get("/search", response_model=list[StrainSearchResult])
 async def search_strains(
-    q: str = Query(..., min_length=1, description="Termo de busca (nome ou alias)"),
-    limit: int = Query(default=10, ge=1, le=50),
+    q: str = Query(default="", description="Termo de busca (nome ou alias). Vazio: lista todas, por nome"),
+    limit: int | None = Query(default=None, ge=1, le=LIST_ALL_MAX,
+                              description="Padrão: 10 com q; todas (até 300) sem q"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Busca leve para autocomplete: nome (ilike) OU aliases que contenham `q`.
+
+    Sem `q`, devolve a base inteira em ordem alfabética (lista do campo "Variedade").
+    Cada item traz `image_url` pronta para exibir (ou null).
 
     A tabela de strains é relativamente pequena (algumas centenas de registros),
     então fazemos um filtro amplo por nome no banco e complementamos com checagem
@@ -52,7 +59,9 @@ async def search_strains(
     """
     term = q.strip()
     if not term:
-        return []
+        rows = await db.execute(select(Strain).order_by(func.lower(Strain.name)).limit(limit or LIST_ALL_MAX))
+        return rows.scalars().all()
+    limit = limit or 10
 
     like_term = f"%{term}%"
     stmt = select(Strain).where(

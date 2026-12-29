@@ -18,17 +18,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.event import GrowEvent
 from app.models.plant import Plant
-from app.models.strain import Strain
 from app.models.user import User
 from app.services.auth import get_current_user
 from app.services.plant_phase import apply_phase_event
 from app.services.storage import BUCKET_EVENTS, presign_download, strain_image_url_for_response
+from app.services.strain_images import strain_key, stored_strain_images
 from app.services.upload_access import owns_upload, require_owned_event_photos
 
 router = APIRouter()
@@ -116,21 +116,12 @@ def _event_photo_urls(photo_keys: list[str] | None) -> list[str]:
 
 async def _build_strain_image_map(db: AsyncSession, strain_names: set[str]) -> dict[str, str | None]:
     """
-    Retorna {strain_name_lower: strain_image_url} para os nomes fornecidos.
-    Plant não tem FK strain_id, então buscamos por nome (case-insensitive).
+    Retorna {strain_key(nome): strain_image_url} para os nomes fornecidos.
+    Plant não tem FK strain_id: nome exato e, se não houver, apelido exato (a mesma regra
+    do resumo da planta).
     """
-    if not strain_names:
-        return {}
-
-    result = await db.execute(
-        select(Strain.name, Strain.image_url).where(
-            func.lower(Strain.name).in_([n.lower() for n in strain_names])
-        )
-    )
-    return {
-        row[0].lower(): strain_image_url_for_response(row[1])
-        for row in result.fetchall()
-    }
+    stored = await stored_strain_images(db, strain_names)
+    return {key: strain_image_url_for_response(value) for key, value in stored.items()}
 
 
 def _build_entry(
@@ -139,7 +130,7 @@ def _build_entry(
     strain_image_map: dict[str, str | None],
 ) -> DiaryEntryResponse:
     strain_name = plant.strain_name if plant else None
-    strain_image_url = strain_image_map.get(strain_name.lower()) if strain_name else None
+    strain_image_url = strain_image_map.get(strain_key(strain_name)) if strain_name else None
     # Recheck persisted keys too: old records may predate upload validation.
     photo_keys = [
         key for key in (ev.photo_keys or [])

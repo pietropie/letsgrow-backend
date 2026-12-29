@@ -11,13 +11,13 @@ from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.services.storage import BUCKET_EVENTS, presign_download, strain_image_url_for_response
+from app.services.strain_images import strain_key, stored_strain_images
 from app.services.home_suggestions import last_event, load_plant_context, next_action
 from app.services.upload_access import owns_upload, require_owned_event_photos
 from app.services.grow_env import latest_grow_measurements
 from app.models.event import GrowEvent
 from app.models.grow import Grow
 from app.models.plant import Plant
-from app.models.strain import Strain
 from app.models.user import User
 from app.schemas.event import EventAnalysisResponse, EventCreate, EventResponse, EventUpdate
 from app.schemas.plant import (
@@ -136,14 +136,8 @@ async def _compute_plant_summary(db: AsyncSession, plant: Plant) -> PlantSummary
     # Busca imagem da strain — falha silenciosa (sem imagem é ok)
     strain_image_url: str | None = None
     if plant.strain_name:
-        strain_result = await db.execute(
-            select(Strain.image_url).where(
-                func.lower(Strain.name) == func.lower(plant.strain_name)
-            ).limit(1)
-        )
-        row = strain_result.one_or_none()
-        if row:
-            strain_image_url = strain_image_url_for_response(row[0])
+        images = await stored_strain_images(db, [plant.strain_name])
+        strain_image_url = strain_image_url_for_response(images.get(strain_key(plant.strain_name)))
 
     photo_event, photo_url = await _latest_plant_photo(db, plant)
     today = datetime.now(_BRAZIL_TZ).date()
