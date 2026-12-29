@@ -52,6 +52,24 @@ class PlantPhaseTests(unittest.TestCase):
         response = self.client.patch(f'/plants/{self.fixture.plant}', json={'current_phase': 'veg'})
         self.assertEqual(response.json()['current_phase'], 'veg')
 
+    def test_phase_dates_use_the_brasilia_day(self):
+        # (instante em UTC, hora em Brasilia, dia esperado): a partir das 21h, em UTC ja e o dia seguinte
+        cases = [
+            ('2026-10-10T23:59:00Z', '20h59', '2026-10-10'),
+            ('2026-10-11T00:00:00Z', '21h', '2026-10-10'),
+            ('2026-10-11T02:59:00Z', '23h59', '2026-10-10'),
+            ('2026-10-11T03:00:00Z', '0h', '2026-10-11'),
+            ('2026-10-10T23:59:00-03:00', '23h59 com fuso', '2026-10-10'),
+        ]
+        fields = {'germination': 'germination_date', 'flip': 'flip_date', 'harvest': 'harvest_date'}
+        for event_type, field in fields.items():
+            for when, clock, expected in cases:
+                with self.subTest(event_type=event_type, clock=clock):
+                    reset = {'current_phase': 'unknown', 'is_active': True, **dict.fromkeys(fields.values())}
+                    response = self.client.patch(f'/plants/{self.fixture.plant}', json=reset)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(self.record(event_type, when)[field], expected)
+
     def test_multi_plant_diary_applies_same_rule(self):
         response = self.client.post('/diary', json={'plant_ids': [str(self.fixture.plant)], 'event_type': 'veg', 'event_date': '2026-10-10T12:00:00Z'})
         self.assertEqual(response.status_code, 201, response.text)

@@ -8,6 +8,7 @@ Para corrigir uma fase errada, o usuario edita "Fase" em "Informacoes da planta"
 from datetime import datetime
 
 from app.models.plant import Plant
+from app.services.brazil_time import brazil_date
 
 # germination | seedling | veg | flower | late_flower | harvest | drying | curing | done
 PHASE_ORDER = ["unknown", "germination", "seedling", "veg", "flower", "late_flower", "harvest", "drying", "curing", "done"]
@@ -31,7 +32,7 @@ def apply_phase_event(plant: Plant, event_type: str, event_date: datetime) -> bo
     target = PHASE_EVENTS.get(event_type)
     if target is None:
         return False
-    day = event_date.date()
+    day = brazil_date(event_date)
     if event_type == "germination" and plant.germination_date is None:
         plant.germination_date = day
     if _rank(target) < _rank(plant.current_phase):
