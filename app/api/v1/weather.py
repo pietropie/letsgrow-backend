@@ -1,18 +1,19 @@
 """
-Endpoint de clima — dados meteorológicos externos via Open-Meteo.
+Endpoint de clima — dados meteorológicos externos.
 
 Uso:
     GET /api/v1/weather?lat=-23.55&lon=-46.63   público (o JWT enviado é ignorado)
     GET /api/v1/weather?grow_id=<uuid>          exige JWT; usa o local do ambiente do dono
     GET /api/v1/weather/places?q=campinas       exige JWT; busca de cidade (geocoding)
 
-Open-Meteo é gratuito, sem API key, com limite generoso (~10k req/dia).
-Docs: https://open-meteo.com/en/docs
+Fonte: com WEATHERAPI_KEY, a WeatherAPI.com (app/services/weatherapi.py), cujo plano grátis permite uso
+comercial. Sem a chave, o Open-Meteo gratuito, que é SÓ PARA USO NÃO COMERCIAL (open-meteo.com/en/terms):
+não serve para o app com assinatura no ar. Com a chave configurada, uma falha nunca volta ao Open-Meteo.
 """
 import time
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import httpx
@@ -22,11 +23,13 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.models.grow import Grow
 from app.models.user import User
 from app.services.auth import get_current_user
 from app.models.plant import Plant
+from app.services import weatherapi
 from app.services.bob_weather import most_advanced_phase, weather_source, weather_tip
 from app.services.grow_env import latest_grow_measurements
 
@@ -34,9 +37,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# ── Cache em memória (TTL 10 min por lat/lon arredondado) ────────────────────
+# ── Cache em memória (TTL 30 min por lat/lon arredondado) ────────────────────
 _cache: dict[str, tuple[float, Any]] = {}
-_CACHE_TTL = 600  # segundos
+_CACHE_TTL = 1800  # segundos; a dica do Bobby descarta clima com mais de 1 h (bob_weather.MAX_WEATHER_AGE)
 _CACHE_MAX = 2048
 
 # Busca de cidade: nomes mudam pouco, cache de 1 h por texto normalizado
@@ -86,6 +89,17 @@ async def _open_meteo(url: str, params: dict, timeout: float) -> dict:
         raise HTTPException(status_code=502, detail="Erro ao obter dados de clima.")
 
 
+def _weatherapi_key() -> str:
+    return settings.WEATHERAPI_KEY.strip()
+
+
+def _weatherapi_failure(exc: weatherapi.WeatherApiError) -> HTTPException:
+    logger.error("%s", exc)  # mensagem nossa: nunca traz a URL nem a chave
+    if exc.timeout:
+        return HTTPException(status_code=504, detail="Timeout ao buscar dados de clima.")
+    return HTTPException(status_code=502, detail="Erro ao obter dados de clima.")
+
+
 # ── Schema de resposta ────────────────────────────────────────────────────────
 
 class WeatherTip(BaseModel):
@@ -112,9 +126,10 @@ class WeatherResponse(BaseModel):
     temp_max: float | None = None   # °C, máxima de hoje no fuso do local
     temp_min: float | None = None   # °C, mínima de hoje no fuso do local
     precipitation_probability_max: int | None = None  # %, maior chance de chuva hoje
-    fetched_at: datetime        # quando o Open-Meteo respondeu (UTC); repetido enquanto vale o cache
+    fetched_at: datetime        # quando a fonte respondeu (UTC); repetido enquanto vale o cache
     timezone: str | None = None             # fuso do local, ex. "America/Sao_Paulo"
     utc_offset_seconds: int | None = None   # deslocamento do fuso do local em relação a UTC
+    provider: Literal["open-meteo", "weatherapi"] = "open-meteo"  # fonte real, para o crédito
     # Só com grow_id em ambiente fechado; null enquanto nenhuma regra se aplica
     weather_tip: WeatherTip | None = None
 
@@ -139,9 +154,13 @@ _WMO_DESCRIPTIONS: dict[int, str] = {
     51: "Garoa leve",
     53: "Garoa moderada",
     55: "Garoa intensa",
+    56: "Garoa congelante leve",
+    57: "Garoa congelante forte",
     61: "Chuva leve",
     63: "Chuva moderada",
     65: "Chuva forte",
+    66: "Chuva congelante leve",
+    67: "Chuva congelante forte",
     71: "Neve leve",
     73: "Neve moderada",
     75: "Neve forte",
@@ -168,9 +187,17 @@ _BR_STATES = {
 }
 
 
+_STATE_BY_FOLD = {weatherapi.fold(name): name for name in _BR_STATES}
+
+
+def _state_name(admin1: str | None) -> str | None:
+    """"Sao Paulo" -> "São Paulo": a WeatherAPI pode mandar o estado sem acento."""
+    return _STATE_BY_FOLD.get(weatherapi.fold(admin1 or ""), admin1)
+
+
 def _place_label(name: str, admin1: str | None, country: str | None, country_code: str | None) -> str:
     if country_code == "BR":
-        region = _BR_STATES.get(admin1 or "", admin1)
+        region = _BR_STATES.get(_state_name(admin1) or "", admin1)
     else:
         region = admin1 or country
     label = f"{name}, {region}" if region and region != name else name
@@ -195,11 +222,25 @@ async def grow_weather_owner(
     return await get_current_user(credentials, db)
 
 
+def _same_local_day(weather: WeatherResponse, now: datetime) -> bool:
+    """Máxima, mínima e chuva são de hoje: na virada do dia do lugar, o cache não vale mais."""
+    offset = timedelta(seconds=weather.utc_offset_seconds or 0)
+    return (weather.fetched_at + offset).date() == (now + offset).date()
+
+
 async def _forecast(lat: float, lon: float) -> WeatherResponse:
     key = _cache_key(lat, lon)
     cached = _cached(_cache, key, _CACHE_TTL)
-    if cached is not None:
+    if cached is not None and _same_local_day(cached, datetime.now(timezone.utc)):
         return cached
+    if _weatherapi_key():
+        try:
+            fields = await weatherapi.forecast(_weatherapi_key(), round(lat, 2), round(lon, 2))
+        except weatherapi.WeatherApiError as exc:
+            raise _weatherapi_failure(exc) from None
+        result = WeatherResponse(**fields, fetched_at=datetime.now(timezone.utc), provider="weatherapi")
+        _remember(_cache, key, result, _CACHE_TTL, _CACHE_MAX)
+        return result
 
     params = {
         "latitude": round(lat, 2),
@@ -267,8 +308,9 @@ async def get_weather(
       outra conta dá 404; ambiente sem local dá 409. Em ambiente fechado a resposta pode trazer
       `weather_tip` (dica "lá fora × dentro" das regras do Bobby, com fontes).
 
-    Fonte: [Open-Meteo](https://open-meteo.com) — gratuito, sem API key.
-    Cache local de 10 minutos por localização (~1 km de precisão).
+    `provider` diz a fonte real: `weatherapi` ([WeatherAPI.com](https://www.weatherapi.com)) quando o
+    servidor tem a chave; sem ela, `open-meteo` ([Open-Meteo](https://open-meteo.com)).
+    Cache local de 30 minutos por localização (~1 km de precisão).
     """
     if grow_id is None:
         if lat is None or lon is None:
@@ -297,7 +339,7 @@ async def get_weather(
         grow=grow, weather=weather, indoor=indoor, phase=phase, phase_plant_id=phase_plant_id,
         now=datetime.now(timezone.utc),
         weather_src=weather_source(lat=grow.lat, lon=grow.lon, label=grow.location_label,
-                                   fetched_at=weather.fetched_at, grow_id=str(grow.id)),
+                                   fetched_at=weather.fetched_at, grow_id=str(grow.id), provider=weather.provider),
     )
     return weather.model_copy(update={"weather_tip": WeatherTip(**tip) if tip else None})
 
@@ -310,7 +352,7 @@ async def search_places(
     """
     Busca de cidade para definir o local do ambiente (até 8 resultados, em português).
 
-    Proxy do geocoding do Open-Meteo (sem chave). O app grava `lat`, `lon` e `label`
+    Proxy da busca da WeatherAPI.com ou, sem a chave dela, do geocoding do Open-Meteo. O app grava `lat`, `lon` e `label`
     no ambiente com `PATCH /grows/{id}` (`location_label`).
     """
     text = " ".join(q.split())
@@ -321,11 +363,18 @@ async def search_places(
     if cached is not None:
         return cached
 
-    data = await _open_meteo(
-        GEOCODING_URL, {"name": text, "count": 8, "language": "pt", "format": "json"}, timeout=5.0,
-    )
+    if _weatherapi_key():
+        try:
+            results = await weatherapi.search(_weatherapi_key(), text)
+        except weatherapi.WeatherApiError as exc:
+            raise _weatherapi_failure(exc) from None
+    else:
+        data = await _open_meteo(
+            GEOCODING_URL, {"name": text, "count": 8, "language": "pt", "format": "json"}, timeout=5.0,
+        )
+        results = data.get("results") or []
     places = []
-    for item in data.get("results") or []:
+    for item in results[:8]:
         try:
             lat, lon = round(float(item["latitude"]), 2), round(float(item["longitude"]), 2)
             name = str(item["name"]).strip()
@@ -334,6 +383,8 @@ async def search_places(
         if not name or not (-90 <= lat <= 90 and -180 <= lon <= 180):
             continue
         admin1, country = item.get("admin1"), item.get("country")
+        if item.get("country_code") == "BR":
+            admin1 = _state_name(admin1)
         places.append(Place(
             name=name, admin1=admin1, country=country, lat=lat, lon=lon,
             label=_place_label(name, admin1, country, item.get("country_code")),

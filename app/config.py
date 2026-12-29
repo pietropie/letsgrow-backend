@@ -146,6 +146,9 @@ class Settings(BaseSettings):
     # Imagens dos e-mails (PNGs do Bobby em app/static/email, servidos em /email-assets)
     EMAIL_ASSETS_URL: str = "https://api.letsgrowapp.com.br/email-assets"
 
+    # Clima (app/api/v1/weather.py): com a chave, WeatherAPI.com; vazia, Open-Meteo gratuito (so uso nao comercial)
+    WEATHERAPI_KEY: str = ""
+
     # Compra de creditos: provedor de pagamento ("unconfigured" = compra indisponivel).
     # Precos, pacotes e custos ficam no painel admin, nao aqui.
     PAYMENT_PROVIDER: str = "unconfigured"

@@ -1,7 +1,7 @@
 """Dica do Bobby "la fora x dentro" do card de clima do Inicio (UX item 11b).
 
 Regras deterministicas, como as de bob_rules: nao chama LLM, nao consulta o banco e nao
-gasta consulta do plano. So usa dado real (clima do Open-Meteo, ultima leitura de dentro,
+gasta consulta do plano. So usa dado real (clima da fonte em uso, ultima leitura de dentro,
 faixa definida, fase das plantas e programacao de luz); se falta um dado, a regra nao
 dispara. Mostra no maximo uma dica: a primeira regra de WEATHER_TIP_RULES que responder
 (a lista esta em ordem de prioridade). As fontes seguem o formato de `sources` do chat
@@ -303,10 +303,14 @@ WEATHER_TIP_RULES: list[WeatherTipRule] = [
 
 # ── Fontes ───────────────────────────────────────────────────────────────────
 
-def weather_source(*, lat: float, lon: float, label: str | None, fetched_at: datetime, grow_id: str) -> dict:
+PROVIDER_NAMES = {"open-meteo": "Open-Meteo", "weatherapi": "WeatherAPI.com"}
+
+
+def weather_source(*, lat: float, lon: float, label: str | None, fetched_at: datetime, grow_id: str,
+                   provider: str = "open-meteo") -> dict:
     return {
-        "kind": "weather", "id": f"open-meteo:{lat:.2f},{lon:.2f}",
-        "title": f"Open-Meteo · {label or 'Local do ambiente'}", "date": fetched_at.isoformat(),
+        "kind": "weather", "id": f"{provider}:{lat:.2f},{lon:.2f}",
+        "title": f"{PROVIDER_NAMES[provider]} · {label or 'Local do ambiente'}", "date": fetched_at.isoformat(),
         "scope": "focus", "plant_id": None, "grow_id": grow_id,
     }
 

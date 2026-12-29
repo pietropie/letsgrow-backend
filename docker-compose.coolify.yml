@@ -126,6 +126,8 @@ services:
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       # Pagamentos (analise-2026-10-16/PAGAMENTOS.md): vazios = venda desligada
+      # Clima: WeatherAPI.com com a chave; vazia, Open-Meteo gratuito (so uso nao comercial)
+      WEATHERAPI_KEY: ${WEATHERAPI_KEY:-}
       PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-unconfigured}
       MP_ACCESS_TOKEN: ${MP_ACCESS_TOKEN:-}
       MP_WEBHOOK_SECRET: ${MP_WEBHOOK_SECRET:-}
